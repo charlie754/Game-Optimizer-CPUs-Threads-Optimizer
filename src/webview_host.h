@@ -10,7 +10,7 @@
 // rejected twice for not matching. So the elements are now COPIED, and the engine that
 // renders them is the engine they were written for. The pixels are the plugin's pixels.
 //
-// That is only acceptable under four rules, and all four are enforced here rather than
+// That is only acceptable under five rules, and all five are enforced here rather than
 // documented and forgotten:
 //
 //   1. LAZY. Nothing web-related exists until the Settings window is created, and everything
@@ -26,6 +26,10 @@
 //      is handed to ShellExecuteW, so a link opens in the user's real browser and never
 //      inside this view. The three destinations are the constants in sponsor.h and nothing
 //      else is ever opened.
+//   5. STILL BEHIND ANOTHER PROGRAM. The animations never end, so a Settings window left open
+//      behind a game kept drawing: 170-194 frames/s, 90% of a CPU core and 5% of the game's
+//      GPU (measured 2026-12-11). WebSponsorSetStill stops them while another window is in
+//      front; the strip keeps its look.
 //
 // There is no WebView2.h on the build machine, so the handful of COM interfaces this needs
 // are declared in the .cpp. Their IIDs and - far more importantly - their vtable METHOD ORDER
@@ -88,6 +92,10 @@ WebSponsor* WebSponsorCreate(HWND parent, const RECT& rc, WebSponsorReadyFn read
 
 // Move/resize. Safe at any time, including before the controller exists.
 void WebSponsorMove(WebSponsor* w, const RECT& rc);
+
+// Holds the page's animations where they are (true) or lets them run again (false). Safe at any
+// time: before the page exists it is remembered and applied when the page is ready.
+void WebSponsorSetStill(WebSponsor* w, bool still);
 
 // Closes the controller, destroys the host window and releases every interface. Safe while
 // creation is still in flight: the pending completion handlers observe the closed state and

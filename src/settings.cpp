@@ -19,14 +19,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "ui.h"
+#include "bgpause_text.h"
 #include "util.h"
 #include "applier.h"
 #include "config.h"
+#include "dpc_monitor.h"
 #include "engine.h"
 #include "gpuwindow.h"
 #include "irq_policy.h"
@@ -39,6 +42,7 @@
 #include "settings_warning.h"
 #include "sponsor.h"
 #include "theme.h"
+#include "theme_geom.h"
 #include "topology.h"
 #include "version_label.h"
 #include "webview_host.h"
@@ -154,6 +158,123 @@ std::wstring GetText(HWND h) {
     return std::wstring(buf.data());
 }
 
+// tmHeight of the font a control actually draws with (its WM_GETFONT), in device pixels.
+// `dc` may be null, in which case the control's own DC is borrowed for the measurement.
+// Returns 0 when nothing can be measured; callers treat that as "keep the old geometry".
+int ControlTextHeight(HWND ctl, HDC dc) {
+    if (!ctl) return 0;
+    HDC own = nullptr;
+    if (!dc) {
+        own = GetDC(ctl);
+        dc = own;
+    }
+    if (!dc) return 0;
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(ctl, WM_GETFONT, 0, 0));
+    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+    TEXTMETRICW tm;
+    ZeroMemory(&tm, sizeof(tm));
+    const int h = GetTextMetricsW(dc, &tm) ? static_cast<int>(tm.tmHeight) : 0;
+    if (old && old != HGDI_ERROR) SelectObject(dc, old);
+    if (own) ReleaseDC(ctl, own);
+    return h;
+}
+
+// THE PAINTED INPUT BOX AROUND A SINGLE-LINE EDIT (review W2-S, 2026-12-06). `box` is the
+// rectangle the EDIT used to occupy, in parent client coordinates; the EDIT itself moves to
+// theme::InputEditRect inside it so its text is vertically centred, and the parent paints the
+// rounded frame in the band between the two (theme::DrawInputChrome). Returns where the EDIT
+// goes. With no measurable font the EDIT simply keeps the whole box, which is today's look.
+RECT InputEditPlacement(HWND edit, HDC dc, const RECT& box, int dpi) {
+    const int th = ControlTextHeight(edit, dc);
+    if (th <= 0) return box;
+    return theme::InputEditRect(box, th, dpi);
+}
+
+// The box's border shows focus and the disabled state, and it is the PARENT's paint - so a
+// focus change or an enable change has to invalidate the parent over the box. Inflated by 2 px
+// so the whole rounded frame is included. No erase: the frame is repainted over itself in the
+// same shape, and the picker window is not WS_CLIPCHILDREN, so an erase there would reach the
+// EDIT's own pixels.
+void InvalidateInputBox(HWND parent, const RECT& box) {
+    if (!parent || IsRectEmpty(&box)) return;
+    RECT r = box;
+    InflateRect(&r, 2, 2);
+    InvalidateRect(parent, &r, FALSE);
+}
+
+// A click on the painted margin of an input box lands on the PARENT, because the EDIT now sits
+// inside the box; it focuses the EDIT, as a click there did when the EDIT filled the box
+// (Council round 1, 2026-12-06). The caret goes to the end of the text. `lp` is the parent's
+// WM_LBUTTONDOWN lParam. Returns whether the click was in the box.
+bool FocusInputBoxAt(HWND edit, const RECT& box, LPARAM lp) {
+    if (!edit || IsRectEmpty(&box) || !IsWindowVisible(edit) || !IsWindowEnabled(edit))
+        return false;
+    POINT pt;
+    pt.x = static_cast<short>(LOWORD(lp));
+    pt.y = static_cast<short>(HIWORD(lp));
+    if (!PtInRect(&box, pt)) return false;
+    SetFocus(edit);
+    const int end = GetWindowTextLengthW(edit);
+    SendMessageW(edit, EM_SETSEL, static_cast<WPARAM>(end), static_cast<LPARAM>(end));
+    return true;
+}
+
+// THE SEARCH BOX'S PLACEHOLDER (Council round 2, 2026-12-06). The search EDIT now sits inside
+// a painted input box, so the spot the placeholder goes is the EDIT's own and the parent cannot
+// paint there. The old route did, from an unclipped GetDCEx after EndPaint, and filled the
+// whole box with inputBg - over whatever had been typed. The EDIT draws it itself instead,
+// after its own paint, only while it is empty and unfocused, so it never sits behind a caret.
+// The focus change repaints the EDIT so the placeholder comes and goes with the caret. It is
+// drawn in the EDIT's OWN font (Council round 3): the EDIT is sized to that font's height, so
+// a taller face would be clipped, and it starts exactly where typed text will.
+constexpr UINT_PTR kSearchSubclassId = 4;
+constexpr wchar_t kSearchPlaceholder[] = L"Search games...";
+
+void DrawSearchPlaceholder(HWND h, HDC dc) {
+    RECT rc;
+    if (!GetClientRect(h, &rc)) return;
+    // The formatting rectangle's left edge is where typed text starts.
+    RECT fmt = rc;
+    SendMessageW(h, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&fmt));
+    if (fmt.left > rc.left && fmt.left < rc.right) rc.left = fmt.left;
+    const HFONT font = reinterpret_cast<HFONT>(SendMessageW(h, WM_GETFONT, 0, 0));
+    const HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
+    const int oldMode = SetBkMode(dc, TRANSPARENT);
+    const COLORREF oldColour = SetTextColor(dc, theme::P().textDim);
+    ::DrawTextW(dc, kSearchPlaceholder, -1, &rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SetTextColor(dc, oldColour);
+    SetBkMode(dc, oldMode);
+    if (oldFont) SelectObject(dc, oldFont);
+}
+
+LRESULT CALLBACK SearchEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                DWORD_PTR ref) {
+    (void)ref;
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, SearchEditProc, id);
+        return DefSubclassProc(h, msg, wp, lp);
+    }
+    const LRESULT r = DefSubclassProc(h, msg, wp, lp);
+    // WM_SETTEXT too: ClearProfileFilter empties the box while it is unfocused, and the EDIT
+    // may redraw that change itself rather than through WM_PAINT, which would leave the box
+    // blank with no placeholder until the next repaint (Council round 4).
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_SETTEXT) {
+        InvalidateRect(h, nullptr, TRUE);
+    } else if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetWindowTextLengthW(h) == 0 &&
+               GetFocus() != h) {
+        // WM_PRINTCLIENT hands over the DC to print into (a capture that does not go through
+        // the screen); WM_PAINT has already drawn to the screen, so the placeholder follows it.
+        if (msg == WM_PRINTCLIENT) {
+            if (wp) DrawSearchPlaceholder(h, reinterpret_cast<HDC>(wp));
+        } else if (HDC dc = GetDC(h)) {
+            DrawSearchPlaceholder(h, dc);
+            ReleaseDC(h, dc);
+        }
+    }
+    return r;
+}
+
 bool IsChecked(HWND h) {
     return h && SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
@@ -253,6 +374,9 @@ struct PickerState {
     std::vector<size_t>  shown;
     HWND hFilterLabel = nullptr;
     HWND hFilter = nullptr;
+    // The painted input box around hFilter, in this window's client coordinates. PickerLayout
+    // sets it; WM_PAINT draws theme::DrawInputChrome there. Empty until the first layout.
+    RECT filterBox = { 0, 0, 0, 0 };
     HWND hList = nullptr;
     HWND hHint = nullptr;
     HWND hOk = nullptr;
@@ -393,7 +517,14 @@ void PickerLayout(PickerState* st, HWND hwnd) {
 
     int y = M;
     MoveWindow(st->hFilterLabel, M, y + MulDiv(4, dpi, 96), LBLW, RH, TRUE);
-    MoveWindow(st->hFilter, M + LBLW, y, cw - 2 * M - LBLW, RH, TRUE);
+    // The rect the filter EDIT used to fill is now its painted input box; the EDIT sits
+    // inside it with its text vertically centred (see InputEditPlacement).
+    SetRect(&st->filterBox, M + LBLW, y, cw - M, y + RH);
+    {
+        const RECT er = InputEditPlacement(st->hFilter, nullptr, st->filterBox, dpi);
+        MoveWindow(st->hFilter, er.left, er.top, er.right - er.left, er.bottom - er.top, TRUE);
+    }
+    InvalidateRect(hwnd, nullptr, TRUE);
     y += RH + MulDiv(6, dpi, 96);
 
     int footer = RH + M;
@@ -446,13 +577,13 @@ void PickerAccept(PickerState* st) {
 //   3. NM_CUSTOMDRAW on the HEADER, reached by subclassing the list view purely to intercept
 //      that one notification on its way to the list's own window procedure. Everything else
 //      passes straight through, so column sizing, sorting clicks and HDN_* are untouched.
+//      That subclass is theme::InstallDarkListHeader, shared with the First Run wizard's list.
 //
 // The undocumented uxtheme ordinals (SetPreferredAppMode / AllowDarkModeForWindow) are NOT
 // used, for the reason recorded at the top of src\theme.h: they shift between Windows builds.
-// The accepted cost is that the list's SCROLL BAR stays light - nothing documented recolours
-// it - as does the report-mode "unfolding" tooltip for a truncated cell.
-constexpr UINT_PTR kPickerListSubclassId = 3;
-
+// The list's SCROLL BAR is darkened by theme::ApplyDarkScrollbars, the documented
+// SetWindowTheme route (light again on a Windows without that theme class). The report-mode
+// "unfolding" tooltip for a truncated cell stays light - nothing documented recolours it.
 // CPU% is a number and is right-aligned in the header and in the rows alike. This mirrors the
 // LVCFMT_RIGHT the column was created with; the custom draw does the alignment itself now, so
 // the two have to agree.
@@ -465,102 +596,6 @@ void PickerFillRect(HDC dc, const RECT& rc, COLORREF colour) {
     if (!b) return;
     FillRect(dc, &rc, b);
     DeleteObject(b);
-}
-
-void PickerDrawHeaderItem(HWND hHdr, const NMCUSTOMDRAW* cd, int dpi) {
-    if (!hHdr || !cd || !cd->hdc) return;
-    const RECT rc = cd->rc;
-    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
-
-    const theme::Palette& p = theme::P();
-    const bool pressed = (cd->uItemState & CDIS_SELECTED) != 0;
-    const bool hot     = (cd->uItemState & CDIS_HOT) != 0;
-    PickerFillRect(cd->hdc, rc, pressed ? p.border : (hot ? p.borderStrong : p.cardBgAlt));
-
-    // A hairline on the right edge so the columns still read as columns once the system's
-    // own divider is gone with the default drawing.
-    const int inset = theme::Dp(6, dpi);
-    if (rc.bottom - rc.top > 2 * inset) {
-        RECT d = { rc.right - 1, rc.top + inset, rc.right, rc.bottom - inset };
-        PickerFillRect(cd->hdc, d, p.border);
-    }
-
-    wchar_t buf[128];
-    buf[0] = L'\0';
-    HDITEMW hi;
-    ZeroMemory(&hi, sizeof(hi));
-    hi.mask = HDI_TEXT | HDI_FORMAT;
-    hi.pszText = buf;
-    hi.cchTextMax = 128;
-    UINT fmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
-    if (Header_GetItem(hHdr, static_cast<int>(cd->dwItemSpec), &hi)) {
-        const int just = hi.fmt & HDF_JUSTIFYMASK;
-        if (just == HDF_RIGHT) fmt |= DT_RIGHT;
-        else if (just == HDF_CENTER) fmt |= DT_CENTER;
-    }
-    if (buf[0] == L'\0') return;
-
-    const int pad = theme::Dp(6, dpi);
-    RECT tr = rc;
-    tr.left += pad;
-    tr.right -= pad;
-    if (tr.right <= tr.left) return;
-    const int saved = SaveDC(cd->hdc);
-    HFONT f = reinterpret_cast<HFONT>(SendMessageW(hHdr, WM_GETFONT, 0, 0));
-    if (f) SelectObject(cd->hdc, f);
-    SetBkMode(cd->hdc, TRANSPARENT);
-    SetTextColor(cd->hdc, p.textSecondary);
-    DrawTextW(cd->hdc, buf, -1, &tr, fmt);
-    if (saved) RestoreDC(cd->hdc, saved);
-}
-
-// Subclass on the LIST VIEW. Its only job is the header's NM_CUSTOMDRAW; every other message
-// goes to DefSubclassProc untouched.
-LRESULT CALLBACK PickerListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
-                                DWORD_PTR ref) {
-    (void)ref;
-    if (msg == WM_NOTIFY) {
-        const NMHDR* nh = reinterpret_cast<const NMHDR*>(lp);
-        HWND hHdr = ListView_GetHeader(h);
-        if (nh && hHdr && nh->hwndFrom == hHdr && nh->code == NM_CUSTOMDRAW) {
-            const NMCUSTOMDRAW* cd = reinterpret_cast<const NMCUSTOMDRAW*>(lp);
-            const theme::Palette& p = theme::P();
-            RECT client;
-            GetClientRect(hHdr, &client);
-            switch (cd->dwDrawStage) {
-                case CDDS_PREPAINT:
-                    // The band to the RIGHT of the last column belongs to no item, so no
-                    // item-level draw can ever reach it. The whole control is painted first
-                    // and the items then paint over their own share.
-                    if (cd->hdc) PickerFillRect(cd->hdc, client, p.cardBgAlt);
-                    return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
-                case CDDS_ITEMPREPAINT:
-                    PickerDrawHeaderItem(hHdr, cd, DpiOf(h));
-                    return CDRF_SKIPDEFAULT;
-                case CDDS_POSTPAINT: {
-                    if (!cd->hdc) return CDRF_DODEFAULT;
-                    // Re-cover the right-hand band AFTER the items, because the default
-                    // painting of that area happens between the two stages, and lay a 1px
-                    // rule under the whole strip.
-                    const int n = Header_GetItemCount(hHdr);
-                    RECT last = { 0, 0, 0, 0 };
-                    if (n > 0 && Header_GetItemRect(hHdr, n - 1, &last) &&
-                        last.right < client.right) {
-                        RECT gap = { last.right, client.top, client.right, client.bottom };
-                        PickerFillRect(cd->hdc, gap, p.cardBgAlt);
-                    }
-                    RECT rule = { client.left, client.bottom - 1, client.right,
-                                  client.bottom };
-                    PickerFillRect(cd->hdc, rule, p.border);
-                    return CDRF_DODEFAULT;
-                }
-                default:
-                    return CDRF_DODEFAULT;
-            }
-        }
-    }
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, PickerListProc, id);
-    return DefSubclassProc(h, msg, wp, lp);
 }
 
 // One row, all four columns. The row rectangle and the per-column rectangles come from the
@@ -664,6 +699,7 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hList = Mk(hwnd, WC_LISTVIEWW, L"",
                            LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
                            IDC_PK_LIST);
+            theme::ApplyDarkScrollbars(st->hList);
             st->hHint = Mk(hwnd, L"STATIC", L"", SS_LEFT, IDC_PK_HINT);
             // BS_OWNERDRAW and BS_DEFPUSHBUTTON share the low style nibble, so Select cannot
             // be both - the same trade the Settings window's OK button makes. Enter still
@@ -708,7 +744,7 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // AFTER the columns exist, because that is when the header control does. The
             // subclass exists only to catch the header's NM_CUSTOMDRAW, which the header
             // sends to the LIST VIEW and never to this dialog.
-            SetWindowSubclass(st->hList, PickerListProc, kPickerListSubclassId, 0);
+            theme::InstallDarkListHeader(st->hList);
 
             FontApply fa; fa.f = st->font;
             EnumChildWindows(hwnd, ApplyFontProc, reinterpret_cast<LPARAM>(&fa));
@@ -742,13 +778,31 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             theme::FillBackground(reinterpret_cast<HDC>(wp), rc);
             return 1;
         }
+        case WM_LBUTTONDOWN:
+            // A click on the filter box's painted margin focuses the filter (FocusInputBoxAt).
+            if (st && FocusInputBoxAt(st->hFilter, st->filterBox, lp)) return 0;
+            break;
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
             if (dc && st) {
                 const theme::Palette& p = theme::P();
-                PickerFrameChild(dc, hwnd, st->hFilter, p.border);
                 PickerFrameChild(dc, hwnd, st->hList, p.border);
+                // The filter's painted input box. This window is NOT WS_CLIPCHILDREN, so the
+                // EDIT's own rect is excluded from the clip first: the rounded fill may then
+                // only reach the band between the box edge and the EDIT, never its text.
+                if (st->hFilter && IsWindowVisible(st->hFilter) &&
+                    !IsRectEmpty(&st->filterBox)) {
+                    const int saved = SaveDC(dc);
+                    RECT er;
+                    GetWindowRect(st->hFilter, &er);
+                    MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&er), 2);
+                    ExcludeClipRect(dc, er.left, er.top, er.right, er.bottom);
+                    theme::DrawInputChrome(dc, st->filterBox, st->dpi,
+                                           GetFocus() == st->hFilter,
+                                           !IsWindowEnabled(st->hFilter));
+                    if (saved) RestoreDC(dc, saved);
+                }
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -784,6 +838,11 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int code = HIWORD(wp);
             if (id == IDC_PK_FILTER && code == EN_CHANGE) {
                 PickerFill(st, PickerSelectedPid(st));
+                return 0;
+            }
+            // The box's border carries the focus ring and is this window's paint.
+            if (id == IDC_PK_FILTER && (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
+                InvalidateInputBox(hwnd, st->filterBox);
                 return 0;
             }
             if (id == IDOK) { PickerAccept(st); return 0; }
@@ -824,6 +883,8 @@ void RegisterPickerClass() {
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = PickerProc;
+    wc.hIcon = AppIcon();
+    wc.hIconSm = AppIcon();
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;   // WM_ERASEBKGND paints appBg; no light flash
@@ -920,7 +981,7 @@ enum : int { IDC_EXTREME_STATUS = 1903 };
 // The "Optimize assignment of GPUs" button, beside Auto-pin on the Profiles page. Same block,
 // next value, above every id WM_COMMAND already dispatches on, so nothing existing shifts.
 // THE IDENTIFIER STILL SAYS ISOLATE_GPU, and hIsolateGpu keeps its name, for the same reason
-// IDC_NAV_GENERAL kept its name under "Setting": v0.5.6 renamed and moved the button on screen
+// IDC_NAV_GENERAL kept its name under "Settings": v0.5.6 renamed and moved the button on screen
 // (operator request) and no user ever reads an id. It switches to the GPU Assignment tab rather
 // than growing this card, because what that tab shows is a list of every running application
 // and this card has no room for one.
@@ -931,6 +992,12 @@ enum : int { IDC_ISOLATE_GPU = 1904 };
 // same block, so the panel's Cancel notification (GPUN_CANCEL) cannot be mistaken for anything
 // else WM_COMMAND receives. The PAGE is IDC_NAV_GPU / PAGE_GPU; this is only the control.
 enum : int { IDC_GPU_PANEL = 1905 };
+
+// Background pause's checkbox and its warning. Keep this block separate so existing ids stay
+// stable; the warning is a STATIC and is shown only while the checkbox is checked.
+enum : int { IDC_BGPAUSE = 1906, IDC_BGPAUSE_WARNING = 1907 };
+// Per-profile permission for the active game to pause other games automatically.
+enum : int { IDC_PAUSEOTHERS = 1908 };
 
 enum : int { PAGE_PROFILES = 0, PAGE_COREMAP, PAGE_GPU, PAGE_GENERAL, PAGE_COUNT };
 
@@ -1089,6 +1156,11 @@ struct SettingsState {
     // timer as everything else and cached here because BOTH the parent's paint (the status
     // dot) and the heavy list's owner-draw (the meter's colour ramp) read it.
     AutoPinState autoState = AutoPinState::Hidden;
+    // The SELECTED profile's game is suspended by Game Optimizer right now
+    // (ProfileGamePausedByOptimizer). Read where the auto-pin status reads the engine status,
+    // on the same beat; the parent's "Now:" label beside the game mask reads "Kept:" while it
+    // is set, because a paused game keeps its CPU sets rather than being on them "now".
+    bool selectedGamePaused = false;
 
     // ---- What auto-pin has actually MOVED, as rows in the heavy list ---------
     // The defect this exists for: nothing in this window ever said which processes the rule
@@ -1136,6 +1208,7 @@ struct SettingsState {
     // rule below read it, and asking the engine once per row would take its mutex nine times
     // a paint.
     int governingProfile = -1;
+    bool governingPaused = false;
     // The last EngineStatus::profileName seen. The follow latch is released when THIS changes
     // - i.e. when the operator swaps games - which is the event they asked to be followed.
     std::wstring governingName;
@@ -1206,6 +1279,8 @@ struct SettingsState {
     // It takes height only while it has something to say, exactly as hVCacheActive does, so a
     // profile with extreme mode off never pays a blank row for it.
     HWND hExtremeStatus = nullptr;
+    HWND hPauseOthers = nullptr;
+    HWND hBgPause = nullptr, hBgPauseWarning = nullptr;
     // "OPTIMIZE ASSIGNMENT OF GPUs", on the auto-pin row. The only control the GPU feature puts on
     // this page - it switches to the GPU Assignment tab, and the sentence that points there is
     // hover text on hExtremeInfo, by operator instruction. The field keeps its pre-v0.5.6 name;
@@ -1240,6 +1315,17 @@ struct SettingsState {
     // An ordinary config preference, committed on OK/Apply like the two above it.
     HWND hCudaGpu = nullptr;
     HWND hPollLbl = nullptr, hPoll = nullptr;
+    // THE PAINTED INPUT BOXES of the three single-line fields (hGame, hPct, hPoll), in this
+    // window's client coordinates. Each is the rectangle the EDIT used to occupy; the EDIT
+    // now sits inside it (InputEditPlacement) and WM_PAINT draws theme::DrawInputChrome here
+    // while that EDIT is visible. Set by the layout pass only, so they always describe where
+    // the EDIT actually is.
+    RECT gameBox = { 0, 0, 0, 0 };
+    RECT pctBox = { 0, 0, 0, 0 };
+    RECT pollBox = { 0, 0, 0, 0 };
+    // The search box is one too (Council round 2, 2026-12-06), with the magnifier in its left
+    // gutter (theme::DrawSearchChrome) and the placeholder drawn by the EDIT (SearchEditProc).
+    RECT searchBox = { 0, 0, 0, 0 };
     HWND hGameModeStatus = nullptr, hVCacheStatus = nullptr, hVCacheRestoreHint = nullptr;
     HWND hVCacheEffect = nullptr;
     HWND hBlocked = nullptr, hInspect = nullptr;
@@ -1370,7 +1456,6 @@ bool UpdateMaskWarnings(SettingsState* st);
 void RefreshLiveTopology(SettingsState* st);
 void ShowInspectReport(SettingsState* st, HWND owner);
 void ApplyPageVisibility(SettingsState* st);
-void OverdrawSearchChrome(SettingsState* st, HWND hwnd);
 bool PromptName(HWND owner, const wchar_t* prompt, std::wstring& io);
 // Returns true when the state or the sentence changed, i.e. the caller must repaint.
 bool RefreshAutoPinStatus(SettingsState* st);
@@ -1379,6 +1464,9 @@ bool RefreshAutoPinStatus(SettingsState* st);
 bool RefreshVCacheActiveWarning(SettingsState* st);
 // Returns true when the auto-pin rows in the heavy list were rebuilt.
 bool SyncAutoPinRows(SettingsState* st);
+// Enables the heavy list's Remove only while a row it can act on is selected. Defined after
+// HasSelectedProfile; called wherever the list or its selection changes.
+void SyncHeavyRemoveEnable(SettingsState* st);
 // Returns true when the extreme-mode sweep line APPEARED, DISAPPEARED or changed its text.
 // Unlike hVCacheActive its wording is live (the counts move every tick), so the caller has to
 // treat a text-only change as a repaint even when the row's height did not move.
@@ -1432,7 +1520,7 @@ void UseClassicChrome(HWND h) {
 }
 
 // ---------------------------------------------------------------------------
-// Owner-drawn check boxes and the combo frame cover-up
+// Owner-drawn check boxes
 // ---------------------------------------------------------------------------
 // WHY A SUBCLASS RATHER THAN BS_OWNERDRAW, AND THIS IS MEASURED, NOT ASSUMED:
 // BS_CHECKBOX/BS_AUTOCHECKBOX and BS_OWNERDRAW share the low nibble of the button style, so
@@ -1460,7 +1548,6 @@ void UseClassicChrome(HWND h) {
 // while the check state still reads 1/0/1/0 exactly as the stock control does. The style bit
 // is restored immediately and never touched by ShowWindow, so nothing is actually hidden.
 constexpr UINT_PTR kCheckSubclassId = 1;
-constexpr UINT_PTR kComboSubclassId = 2;
 
 LRESULT SilentDefault(HWND h, UINT msg, WPARAM wp, LPARAM lp, bool repaint) {
     const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
@@ -1548,45 +1635,10 @@ LRESULT CALLBACK CheckBoxProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR i
     return DefSubclassProc(h, msg, wp, lp);
 }
 
-// Paints the themed 1px frame for ONE combo over the light edge the system draws.
-//
-// MEASURED, and it is the whole reason this is not simply done with the WM_PAINT DC: the
-// settings window is WS_CLIPCHILDREN, so its BeginPaint DC has every child's rect clipped
-// out and stroking the combo's bounds on it is a silent no-op - a probe counted 0 frame
-// pixels on screen. GetDCEx WITHOUT DCX_CLIPCHILDREN is the DC that reaches the child; the
-// same probe counted 464. The frame then survives until the combo repaints itself, which is
-// what the subclass below is for.
-void OverdrawOneCombo(HWND parent, HWND combo) {
-    if (!parent || !combo || !IsWindowVisible(combo)) return;
-    RECT rc;
-    GetWindowRect(combo, &rc);
-    MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&rc), 2);
-    HDC dc = GetDCEx(parent, nullptr, DCX_CACHE);
-    if (!dc) return;
-    theme::OverdrawComboFrame(dc, rc, DpiOf(parent), GetFocus() == combo);
-    ReleaseDC(parent, dc);
-}
-
-LRESULT CALLBACK ComboProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
-                           DWORD_PTR ref) {
-    (void)ref;
-    switch (msg) {
-        case WM_PAINT:
-        case WM_NCPAINT:
-        case WM_SETFOCUS:
-        case WM_KILLFOCUS: {
-            const LRESULT r = DefSubclassProc(h, msg, wp, lp);
-            OverdrawOneCombo(GetParent(h), h);   // after the control drew, never before
-            return r;
-        }
-        case WM_NCDESTROY:
-            RemoveWindowSubclass(h, ComboProc, id);
-            break;
-        default:
-            break;
-    }
-    return DefSubclassProc(h, msg, wp, lp);
-}
+// THE COMBO FRAME COVER-UP IS GONE (review W2-S, 2026-12-06). Every CBS_DROPDOWNLIST combo
+// here now carries theme::InstallComboChrome, which paints the whole control itself - box,
+// border, text and chevron - so there is no light system edge left to stroke over from the
+// parent, and the old after-the-fact overdraw subclass went with it.
 
 // Repaints only the chrome the PARENT draws - cards, headings, stat numbers, the ring
 // gauge. The window has WS_CLIPCHILDREN, so no child is disturbed and nothing flickers.
@@ -1873,6 +1925,8 @@ void HeavyAppend(SettingsState* st, const std::wstring& raw) {
     // The executable the user has just named themselves must stop being reported as one the
     // app chose, or it sits in the list twice with two different explanations.
     SyncAutoPinRows(st);
+    // The new row is selected, and LB_SETCURSEL sends no LBN_SELCHANGE.
+    SyncHeavyRemoveEnable(st);
 }
 
 // ---------------------------------------------------------------------------
@@ -1970,6 +2024,29 @@ bool HasSelectedProfile(const SettingsState* st) {
            st->selProfile < static_cast<int>(st->work.profiles.size());
 }
 
+// THE HEAVY LIST'S Remove IS LIVE ONLY WHEN IT CAN ACT (review W2-S, 2026-12-06). Remove
+// deletes the selected row and refuses anything but one of the user's own entries
+// (kHeavyRowManual) - see IDC_HEAVYREM - so a Danger button that is lit with nothing it could
+// delete was a promise the click would not keep. The existing reason stays and is ANDed in:
+// with no profile selected every per-profile control is greyed (LoadProfileToUi).
+//
+// Re-evaluated on LBN_SELCHANGE, after every rebuild of the list (SetHeavyItems through
+// LoadProfileToUi, SyncAutoPinRows, HeavyAppend, the Remove itself) and on every profile
+// switch - LB_SETCURSEL and LB_RESETCONTENT send no notification of their own.
+void SyncHeavyRemoveEnable(SettingsState* st) {
+    if (!st || !st->hHeavyRem) return;
+    bool canAct = false;
+    if (st->hHeavy) {
+        const LRESULT row = SendMessageW(st->hHeavy, LB_GETCURSEL, 0, 0);
+        canAct = row >= 0 &&
+                 SendMessageW(st->hHeavy, LB_GETITEMDATA, static_cast<WPARAM>(row), 0) ==
+                     kHeavyRowManual;
+    }
+    const bool want = HasSelectedProfile(st) && canAct;
+    if ((IsWindowEnabled(st->hHeavyRem) != FALSE) != want)
+        EnableWindow(st->hHeavyRem, want ? TRUE : FALSE);
+}
+
 // THE ONE PLACE THAT DECIDES WHETHER THE AUTO-PIN GROUP IS LIVE, so the check box, the
 // icon, the caption, the percent field and the status line cannot disagree with each other.
 // Two independent reasons switch it off, and neither is a stored setting being changed:
@@ -2003,6 +2080,8 @@ void SyncAutoPinEnable(SettingsState* st) {
     // The EDIT field stays genuinely disabled: refusing keystrokes into a field that has no
     // effect is real interaction semantics, not decoration.
     EnableWindow(st->hPct, on);
+    // Its input box's border shows that state and is the parent's paint.
+    if (st->hPct) InvalidateInputBox(GetParent(st->hPct), st->pctBox);
 
     // The STATIC caption is NOT disabled. A disabled STATIC paints its caption twice - once
     // in COLOR_3DHILIGHT offset by one pixel, once in COLOR_GRAYTEXT - and that emboss happens
@@ -2043,6 +2122,11 @@ void LoadProfileToUi(SettingsState* st) {
     SyncAutoPinRows(st);
     SetChecked(st->hAutoPin, p.autoPin);
     SetChecked(st->hExtreme, p.extremeMode);
+    SetChecked(st->hPauseOthers, p.pauseOthers);
+    SetChecked(st->hBgPause, p.pauseInBackground);
+    if (st->hBgPauseWarning)
+        ShowWindow(st->hBgPauseWarning,
+                   has && p.pauseInBackground ? SW_SHOW : SW_HIDE);
     SetWindowTextW(st->hPct, std::to_wstring(p.autoPinPercent).c_str());
     // p.autoPinSeconds is deliberately NOT loaded: the seconds control is gone and this UI
     // neither reads nor writes that field any more.
@@ -2050,8 +2134,14 @@ void LoadProfileToUi(SettingsState* st) {
     HWND editable[] = { st->hEnabled, st->hGame, st->hGamePick, st->hGameBrowse,
                         st->hGameMask, st->hHeavy, st->hHeavyPick, st->hHeavyAdd,
                         st->hHeavyRem, st->hHeavyMask, st->hAutoPin, st->hExtreme,
-                        st->hDup, st->hRem, st->hRen };
+                        st->hPauseOthers,
+                        st->hBgPause, st->hDup, st->hRem, st->hRen };
     for (HWND h : editable) EnableWindow(h, has ? TRUE : FALSE);
+    // Remove additionally needs a selected row it can act on; SetHeavyItems above has just
+    // reset the list, so this ANDs that in over the blanket enable.
+    SyncHeavyRemoveEnable(st);
+    // hGame's input box shows the disabled state in its border, which the parent paints.
+    if (st->hGame) InvalidateInputBox(GetParent(st->hGame), st->gameBox);
     // The (i) icons are NOT in that list - see DrawInfoIcon for why they are never disabled.
     // They take their ink from the check box beside them, which just moved, so they need the
     // repaint an EnableWindow would not have given an owner-drawn STATIC anyway.
@@ -2100,6 +2190,8 @@ void StoreUiToProfile(SettingsState* st) {
     if (!hm.empty()) p.heavyMask = hm;
     p.autoPin = IsChecked(st->hAutoPin);
     p.extremeMode = IsChecked(st->hExtreme);
+    p.pauseOthers = IsChecked(st->hPauseOthers);
+    p.pauseInBackground = IsChecked(st->hBgPause);
     int v = 0;
     if (ParseIntW(Trim(GetText(st->hPct)), v)) p.autoPinPercent = v;
     // p.autoPinSeconds is left exactly as it was. ValidateAndRepair owns that field now.
@@ -2504,6 +2596,8 @@ bool SyncAutoPinRows(SettingsState* st) {
     SendMessageW(st->hHeavy, LB_SETCURSEL,
                  static_cast<WPARAM>(sel >= 0 && sel < manual ? sel : -1), 0);
     if (top >= 0) SendMessageW(st->hHeavy, LB_SETTOPINDEX, static_cast<WPARAM>(top), 0);
+    // LB_SETCURSEL sends no LBN_SELCHANGE, and the selection may just have been cleared.
+    SyncHeavyRemoveEnable(st);
     return true;
 }
 
@@ -2514,6 +2608,7 @@ bool RefreshAutoPinStatus(SettingsState* st) {
 
     AutoPinState want = AutoPinState::Hidden;
     std::wstring line;
+    bool keptPaused = false;
 
     const bool has = HasSelectedProfile(st);
     if (has) {
@@ -2521,6 +2616,12 @@ bool RefreshAutoPinStatus(SettingsState* st) {
         const std::wstring game = AutoPinGameLabel(p);
         const int pct = static_cast<int>(AutoPinThreshold(st) + 0.5);
         const std::wstring pctText = std::to_wstring(pct);
+        // ONE status read for this whole function. It used to be taken only in the last
+        // branch below; the "Kept:" flag needs it whatever the auto-pin rule is doing,
+        // because a paused game keeps its CPU sets whether or not auto-pin is ticked.
+        EngineStatus s;
+        if (st->engine) s = st->engine->GetStatus();
+        keptPaused = ProfileGamePausedByOptimizer(s, p.name);
 
         // The check box, not the stored field: the sentence has to describe what the user is
         // looking at, and the box is what they just clicked.
@@ -2546,8 +2647,6 @@ bool RefreshAutoPinStatus(SettingsState* st) {
             line = L"Waiting - no game executable is set for this profile, so the rule can "
                    L"never match anything.";
         } else {
-            EngineStatus s;
-            if (st->engine) s = st->engine->GetStatus();
             if (s.paused) {
                 want = AutoPinState::Paused;
                 line = L"Paused - Game Optimizer is paused, so no masks are being applied.";
@@ -2570,8 +2669,7 @@ bool RefreshAutoPinStatus(SettingsState* st) {
                     }
                 } else {
                     want = AutoPinState::Paused;
-                    line = L"Paused - " + game +
-                           L" is running but not in the foreground.";
+                    line = keptPaused ? AutoPinGamePausedText(game) : AutoPinOnHoldText(game);
                 }
             } else if (s.active) {
                 // Rule 1: the FIRST enabled profile whose game is live wins, so a different
@@ -2587,8 +2685,15 @@ bool RefreshAutoPinStatus(SettingsState* st) {
         }
     }
 
+    // The "Kept:" label is the PARENT's paint, so a change of the flag alone is reported as a
+    // change: every caller repaints the chrome when this returns true.
+    const bool keptChanged = keptPaused != st->selectedGamePaused;
+    st->selectedGamePaused = keptPaused;
     const bool changed = (want != st->autoState) || (GetText(st->hAutoStatus) != line);
-    if (!changed) return false;
+    if (!changed) return keptChanged;
+    // The heavy list's AUTO pill goes neutral while the rule is Paused (DrawHeavyItem), so a
+    // change of state repaints it here rather than relying on every caller to.
+    if (want != st->autoState && st->hHeavy) InvalidateRect(st->hHeavy, nullptr, TRUE);
     st->autoState = want;
     SetWindowTextW(st->hAutoStatus, line.c_str());
     // Same rule as the parked warnings: a Profiles-page control may only become visible while
@@ -2747,6 +2852,9 @@ bool RefreshGoverningProfile(SettingsState* st, HWND hwnd) {
     if (!st || !st->engine) return false;
     const EngineStatus s = st->engine->GetStatus();
     const int idx = GoverningProfileIndex(st, s);
+    const bool governingPaused =
+        idx >= 0 && static_cast<size_t>(idx) < st->work.profiles.size() &&
+        ProfileGamePausedByOptimizer(s, st->work.profiles[static_cast<size_t>(idx)].name);
 
     // THE LATCH IS RELEASED BY THE ENGINE, NOT BY A TIMER. A change in the published profile
     // name is the operator swapping games, which is the one event they explicitly asked to be
@@ -2760,9 +2868,11 @@ bool RefreshGoverningProfile(SettingsState* st, HWND hwnd) {
     }
 
     bool moved = false;
-    if (idx != st->governingProfile) {
+    if (idx != st->governingProfile || governingPaused != st->governingPaused) {
         st->governingProfile = idx;
-        // The NOW pill just moved to a different row, and the list only repaints when told.
+        st->governingPaused = governingPaused;
+        // The governing pill moved or changed between NOW and PAUSED, and the list only
+        // repaints when told.
         if (st->hProfList) InvalidateRect(st->hProfList, nullptr, TRUE);
     }
 
@@ -3218,10 +3328,10 @@ bool UpdateEnvironmentSection(SettingsState* st) {
     // service does, relays one value to firmware, and has no policy of its own, so its state
     // is noise the user cannot act on - and a Running driver beside a stopped service read as
     // "stopping it failed". st->env.amdVCacheDriverState is still probed; it is just not shown.
+    // ONE line since review W2-S (2026-12-06): "AMD 3D V-Cache Performance Optimizer service
+    // (amd3dvcacheSvc): <state>", composed in settings_environment.h where a test pins it.
     const std::wstring components =
-        std::wstring(L"AMD 3D V-Cache Performance Optimizer\r\n  ") +
-        FormatAmdVCacheComponentEnvironmentLine(
-            L"service", L"amd3dvcacheSvc", st->env.amdVCacheServiceState, serviceStart);
+        FormatAmdVCacheServiceEnvironmentLine(st->env.amdVCacheServiceState, serviceStart);
     const std::wstring effect =
         st->env.amdVCacheServiceState == AmdVCacheServiceState::Running
             ? AmdVCacheRunningEffectText()
@@ -3422,7 +3532,8 @@ struct WarningLayout {
 // Measure wrapped static text using the control's actual font and assigned text width.
 // Dp(36) keeps a comfortable minimum; Dp(96) bounds pathological narrow-width
 // growth while leaving room for roughly six lines at the supported window widths.
-int MeasureWrappedStaticHeight(HWND control, HDC dc, int textW, int dpi) {
+int MeasureWrappedStaticHeight(HWND control, HDC dc, int textW, int dpi,
+                               bool capHeight = true) {
     const int floorH = theme::Dp(36, dpi);
     const int capH = theme::Dp(96, dpi);
     int height = floorH;
@@ -3440,7 +3551,7 @@ int MeasureWrappedStaticHeight(HWND control, HDC dc, int textW, int dpi) {
         if (wrappedH > height) height = wrappedH;
     }
 
-    if (height > capH) height = capH;
+    if (capHeight && height > capH) height = capH;
     return height;
 }
 
@@ -3502,6 +3613,16 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
     SetRect(&g.content, 0, TABH, cw, ch - footerH);
 
     auto Put = [&](HWND h, int x, int yy, int w, int hh) { if (put) (*put)(h, x, yy, w, hh); };
+    // A single-line EDIT with a painted input box (review W2-S, 2026-12-06). The rectangle
+    // the EDIT used to fill becomes the BOX, stored in the state for WM_PAINT; the EDIT moves
+    // inside it so its text is vertically centred. Only the layout pass stores, so a box
+    // always describes where its EDIT really is.
+    auto PutInput = [&](HWND h, RECT& stored, int x, int yy, int w, int hh) {
+        if (!put || !h) return;
+        SetRect(&stored, x, yy, x + w, yy + hh);
+        const RECT er = InputEditPlacement(h, measureDc, stored, dpi);
+        Put(h, er.left, er.top, er.right - er.left, er.bottom - er.top);
+    };
     auto Say = [&](int l, int t, int r, int b, const std::wstring& s, theme::Font f,
                    COLORREF c, UINT fmt) {
         if (g.nTxt >= 28) return;
@@ -3634,7 +3755,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         }
     }
     // THE FALLBACK IS PARKED AT ITS OWN RECTANGLE, NEVER THE PANEL'S. When the GDI strip is the
-    // band, this is the same rectangle the block above computed, so nothing moved. When the
+    // band, this is the rectangle of the band itself, so nothing moved. When the
     // WebView2 panel is up the strip is hidden - but SponsorWebReady and the patience timer both
     // call ShowWindow BEFORE they re-run this layout, so whatever position it is holding is what
     // the user sees for one frame. Until 2026-08-29 that was the panel's rectangle, which was at
@@ -3740,7 +3861,15 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
             Put(st->hAdd, ix + iw - agw, iy, agw, BH);
             iy += BH + GT;
 
-            Put(st->hSearch, ix, iy, iw, RH);
+            // A painted input box like hGame's (Council round 2, 2026-12-06): the EDIT sits
+            // inside it, vertically centred, right of the magnifier in the box's left gutter.
+            if (put && st->hSearch) {
+                SetRect(&st->searchBox, ix, iy, ix + iw, iy + RH);
+                RECT er = InputEditPlacement(st->hSearch, measureDc, st->searchBox, dpi);
+                er.left = st->searchBox.left + theme::SearchTextInset(dpi);
+                if (er.right < er.left) er.right = er.left;
+                Put(st->hSearch, er.left, er.top, er.right - er.left, er.bottom - er.top);
+            }
             iy += RH + GT;
             Put(st->hProfList, ix, iy, iw, listH);
             iy += listH + GT;
@@ -3859,6 +3988,16 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
             const bool showExtremeRow =
                 st->hExtremeStatus != nullptr &&
                 GetWindowTextLengthW(st->hExtremeStatus) > 0;
+            const bool showBgPauseWarning =
+                st->hBgPause != nullptr && st->hBgPauseWarning != nullptr &&
+                IsChecked(st->hBgPause);
+            const int bgPauseTextW =
+                RW - 2 * PAD - theme::Dp(18, dpi);
+            const int bgPauseWarningH =
+                showBgPauseWarning
+                    ? MeasureWrappedStaticHeight(st->hBgPauseWarning, measureDc,
+                                                 bgPauseTextW, dpi, false)
+                    : 0;
             const int minHeavy = theme::Dp(52, dpi);
             // header, enabled, game, game mask, heavy label, [heavy], heavy mask,
             // auto-pin, percent row, status row, [V-Cache row], extreme mode,
@@ -3877,7 +4016,13 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                                // auto-pin row, which is already counted above, and its own
                                // GT + ROW went in the same edit - a reservation left here with
                                // nothing placed in it is a blank band that no test can see.
-                               (showExtremeRow ? GT + extremeStatusH : 0);
+                               (showExtremeRow ? GT + extremeStatusH : 0) +
+                               // Pause-other-games is a separate per-profile permission row.
+                               GT + ROW +
+                               // Background pause is deliberately independent of extreme mode
+                               // and auto-pin, so its checkbox always gets its own row here.
+                               GT + ROW +
+                               (showBgPauseWarning ? GT + bgPauseWarningH : 0);
             int heavyH = minHeavy;
             int slack = bottom - ry - fixedR - minHeavy -
                         (warnRows > 0 ? warnCardH + GAP : 0);
@@ -3898,7 +4043,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 int ex = ix + LBL;
                 int ew = iw - LBL - 2 * BW - 2 * GT;
                 if (ew < theme::Dp(90, dpi)) ew = theme::Dp(90, dpi);
-                Put(st->hGame, ex, iy + (ROW - RH) / 2, ew, RH);
+                PutInput(st->hGame, st->gameBox, ex, iy + (ROW - RH) / 2, ew, RH);
                 Put(st->hGamePick, ex + ew + GT, iy, BW, BH);
                 Put(st->hGameBrowse, ex + ew + GT + BW + GT, iy, BW, BH);
             }
@@ -3917,12 +4062,27 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
             if (!st->targetStageText.empty()) {
                 const int sx = ix + LBL + CBW + GT;
                 const int sw = ix + iw - sx;
-                // Dp(110) fits "Now: Cache no SMT", the longest label a derived mask can
-                // produce on the reference machine. At the window's own minimum width this
+                // "Kept:" WHILE GAME OPTIMIZER HAS THIS GAME PAUSED (review V12, 2026-12-06): a
+                // pause removes no CPU set, so the mask is being kept for the resume rather than
+                // used "now". Presentation only; the readback itself is unchanged.
+                const std::wstring stageLabel =
+                    (st->selectedGamePaused ? L"Kept: " : L"Now: ") + st->targetStageText;
+                // THE SKIP IS MEASURED ON THE TEXT ACTUALLY DRAWN, and a long custom mask name
+                // is cut with an ellipsis, never hidden (Council round 1). The label is skipped
+                // only when the column cannot hold the shorter of the whole measured label and
+                // Dp(110) (sized for "Now: Cache no SMT", the longest label a derived mask
+                // produces on the reference machine; also the width used with no DC). Past
+                // that, DT_END_ELLIPSIS shortens it. At the window's own minimum width this
                 // column measures ~165dp, so the skip is for a layout we do not ship.
-                if (sw >= theme::Dp(110, dpi)) {
+                const int fullW =
+                    measureDc ? static_cast<int>(theme::MeasureText(measureDc, stageLabel,
+                                                                    theme::Font::UiSmall,
+                                                                    dpi).cx)
+                              : theme::Dp(110, dpi);
+                const int needW = (std::min)(fullW, theme::Dp(110, dpi));
+                if (sw >= needW) {
                     Say(sx, iy + (ROW - LH) / 2, sx + sw, iy + (ROW - LH) / 2 + LH,
-                        L"Now: " + st->targetStageText, theme::Font::UiSmall,
+                        stageLabel, theme::Font::UiSmall,
                         pal.textSecondary, kL | DT_END_ELLIPSIS);
                 }
             }
@@ -3963,20 +4123,26 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 // regression: clicking 200 px of empty card to the right of a label and
                 // having a setting change is the surprising version.
                 //
-                // "OPTIMIZE ASSIGNMENT OF GPUs" SHARES THIS ROW, one GT to the right of the (i) -
-                // operator request, v0.5.6. The (i) stays exactly where the caption ends; the
-                // button is what gives. It is sized to its own caption plus DrawButton's Dp(10)
-                // padding a side and a Dp(8) margin, and the check box is capped so it can never
-                // run under the button. [M] v0.5.6, GetTextExtentPoint32W on Font::UiBody at the
-                // MINIMUM client width Dp(880), where iw is 487 / 609 / 731 / 974 px:
-                //   dpi   box+caption  (i) ends  button  button ends  spare
-                //    96        222         240     183         429       58
-                //   120        276         299     232         539       70
-                //   144        336         363     279         651       80
-                //   192        446         482     373         867      107
+                // "OPTIMIZE ASSIGNMENT OF GPUs" SHARES THIS ROW - operator request, v0.5.6 - and
+                // since review W2-S (2026-12-06) it sits FLUSH WITH THE CARD'S INNER RIGHT EDGE
+                // rather than one GT after the (i), so it no longer reads as part of the auto-pin
+                // label. If that would leave less than Dp(16) between the (i) and the button, it
+                // falls back to the old place, one GT after the (i). The (i) stays exactly where
+                // the caption ends. The button is sized to its own caption plus DrawButton's
+                // Dp(10) padding a side and a Dp(8) margin, and the check box is capped so it can
+                // never run under the button. [M] v0.5.6, GetTextExtentPoint32W on Font::UiBody
+                // at the MINIMUM client width Dp(880), where iw is 487 / 609 / 731 / 974 px; the
+                // last two columns are DERIVED from those measurements (iw - button, and that
+                // minus "(i) ends"), not measured on screen:
+                //   dpi   box+caption  (i) ends  button  button starts  gap after (i)
+                //    96        222         240     183          304             64
+                //   120        276         299     232          377             78
+                //   144        336         363     279          452             89
+                //   192        446         482     373          601            119
                 // (captions 197/244/298/396 and 155/196/237/317 px; the Segoe UI fallback face
                 // measures the button caption 2 px wider at 96 dpi and the same elsewhere.) The
-                // cap is never reached at any of those sizes: 280 / 346 / 416 / 553.
+                // cap is never reached at any of those sizes: 280 / 346 / 416 / 553, and every
+                // gap clears the Dp(16) fallback threshold (16 / 20 / 24 / 32).
                 const int side = InfoIconSide(dpi);
                 const int lead = theme::Dp(4, dpi);
                 // MEASURED ONLY WHEN THERE IS A DC. theme::MeasureText returns {0,0} without one,
@@ -3995,7 +4161,10 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 Put(st->hAutoInfo, ix + capW + lead, iy + (ROW - side) / 2, side, side);
                 // NOT part of the auto-pin group: SyncAutoPinEnable never greys it, because it
                 // does not depend on the rule beside it.
-                Put(st->hIsolateGpu, ix + capW + lead + side + GT, iy, btnW, ROW);
+                const int iconEnd = ix + capW + lead + side;
+                int btnX = ix + iw - btnW;   // flush with the card's inner right edge
+                if (btnX - iconEnd < theme::Dp(16, dpi)) btnX = iconEnd + GT;
+                Put(st->hIsolateGpu, btnX, iy, btnW, ROW);
             }
             iy += ROW + GT;
             const int indent = theme::Dp(20, dpi);
@@ -4004,7 +4173,8 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 const int w1 = theme::Dp(120, dpi), w2 = theme::Dp(58, dpi);
                 const int w3 = theme::Dp(56, dpi);
                 Put(st->hPctLbl, x, iy + (ROW - LH) / 2, w1, LH); x += w1 + GT;
-                Put(st->hPct, x, iy + (ROW - RH) / 2, w2, RH);    x += w2 + GT;
+                PutInput(st->hPct, st->pctBox, x, iy + (ROW - RH) / 2, w2, RH);
+                x += w2 + GT;
                 // The unit is parent-drawn rather than a fourth STATIC: it never changes and
                 // a control that only ever says "% CPU" is a control to keep in step for
                 // nothing. It dims with the rule, exactly as hPctLbl does.
@@ -4081,6 +4251,22 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 if (tw < 0) tw = 0;
                 Put(st->hExtremeStatus, tx, iy, tw, extremeStatusH);
                 iy += extremeStatusH;
+            }
+            iy += GT;
+            Put(st->hPauseOthers, ix, iy, iw, ROW);
+            iy += ROW;
+            // Keep the safety warning directly under its checkbox. It is measured with the
+            // actual control font and width so narrow supported layouts wrap instead of clip.
+            iy += GT;
+            Put(st->hBgPause, ix, iy, iw, ROW);
+            iy += ROW;
+            if (showBgPauseWarning) {
+                iy += GT;
+                const int warningX = ix + theme::Dp(18, dpi);
+                int warningW = iw - theme::Dp(18, dpi);
+                if (warningW < 1) warningW = 1;
+                Put(st->hBgPauseWarning, warningX, iy, warningW, bgPauseWarningH);
+                iy += bgPauseWarningH;
             }
             ry = c.bottom + GAP;
         }
@@ -4279,19 +4465,23 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         Put(st->hCudaGpu, ix, iy, iw, ROW);
         iy += ROW + GT;
         Put(st->hPollLbl, ix, iy + (ROW - LH) / 2, theme::Dp(150, dpi), LH);
-        Put(st->hPoll, ix + theme::Dp(150, dpi), iy + (ROW - RH) / 2,
-            theme::Dp(80, dpi), RH);
+        PutInput(st->hPoll, st->pollBox, ix + theme::Dp(150, dpi), iy + (ROW - RH) / 2,
+                 theme::Dp(80, dpi), RH);
         y = c.bottom + GAP;
 
-        // Live scheduling influences. The AMD block is three lines because its user-mode
-        // service and kernel driver are independent. The explanation exists only while the
+        // Live scheduling influences. The AMD block is ONE line now - the service only, with
+        // the product name in front (review W2-S, 2026-12-06; the driver line went earlier) -
+        // and it reserves two lines, so a wrap at a narrow width or a large font still fits.
+        // It used to reserve three, for a heading line plus the service and driver lines;
+        // the card is one line SHORTER for it, never taller, so neither window sizer can be
+        // left too short by this. The explanation exists only while the
         // AMD service is RUNNING, and its pure wording is shared with the parked-mask warning.
         // The restore hint exists only while config carries an original driver Start value.
         const bool showEffect = st->hVCacheEffect &&
                                 GetWindowTextLengthW(st->hVCacheEffect) > 0;
         const bool showRestoreHint = st->hVCacheRestoreHint &&
                                      GetWindowTextLengthW(st->hVCacheRestoreHint) > 0;
-        const int vCacheH = 3 * LH;
+        const int vCacheH = 2 * LH;
         const int effectH = theme::Dp(34, dpi);
         const int restoreHintH = showRestoreHint
             ? MeasureWrappedStaticHeight(st->hVCacheRestoreHint, measureDc, iw, dpi)
@@ -4387,6 +4577,21 @@ void PaintSettings(SettingsState* st, HWND hwnd, HDC dc) {
         theme::DrawRingGauge(dc, g.gauge, g.pct, dpi, pal.accent, pal.cardBgAlt,
                              g.gaugeCentre, g.gaugeUnit);
 
+    // The painted input boxes (review W2-S, 2026-12-06), over the card they sit on. This DC
+    // has every child rect clipped out (WS_CLIPCHILDREN), so the fill reaches only the gutter
+    // around each EDIT and never its text. A hidden EDIT - another page - draws no box; the
+    // rectangles are stored by the layout pass (PutInput), so they match where the EDITs are.
+    struct { HWND edit; const RECT* box; } inputs[] = {
+        { st->hGame, &st->gameBox }, { st->hPct, &st->pctBox }, { st->hPoll, &st->pollBox } };
+    for (const auto& in : inputs) {
+        if (!in.edit || !IsWindowVisible(in.edit) || IsRectEmpty(in.box)) continue;
+        theme::DrawInputChrome(dc, *in.box, dpi, GetFocus() == in.edit,
+                               !IsWindowEnabled(in.edit));
+    }
+    // The search box: the same frame plus the magnifier, in the same clipped gutter.
+    if (st->hSearch && IsWindowVisible(st->hSearch) && !IsRectEmpty(&st->searchBox))
+        theme::DrawSearchChrome(dc, st->searchBox, dpi, GetFocus() == st->hSearch);
+
     // The version, last and on its own. UiSmall on purpose: it is a fact about the build, not
     // a thing the user acts on, and the palette entry keeps it theme-aware with everything
     // else rather than freezing a colour here.
@@ -4408,38 +4613,6 @@ void PaintSettings(SettingsState* st, HWND hwnd, HDC dc) {
                         DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX |
                             DT_END_ELLIPSIS);
     }
-}
-
-// Re-frames every combo that is on the current page. Called from the parent's WM_PAINT,
-// AFTER EndPaint - the BeginPaint DC cannot reach a child (see OverdrawOneCombo) - and after
-// forcing each combo to finish its own paint, because a parent WM_PAINT normally runs before
-// its children's and anything drawn on top first would simply be painted over.
-void OverdrawPageCombos(SettingsState* st, HWND hwnd) {
-    if (!st || !hwnd) return;
-    HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask };
-    for (HWND c : combos) {
-        if (!c || !IsWindowVisible(c)) continue;
-        UpdateWindow(c);
-        OverdrawOneCombo(hwnd, c);
-    }
-}
-
-// Paints the search box's frame, magnifier and placeholder. Same route and same reason as
-// OverdrawOneCombo: this window is WS_CLIPCHILDREN, so a BeginPaint DC has the edit's rect
-// clipped out of it and anything stroked there is a silent no-op. GetDCEx without
-// DCX_CLIPCHILDREN is the DC that reaches the child, and the edit is made to finish its own
-// paint first so the chrome is not immediately painted over.
-void OverdrawSearchChrome(SettingsState* st, HWND hwnd) {
-    if (!st || !hwnd || !st->hSearch || !IsWindowVisible(st->hSearch)) return;
-    UpdateWindow(st->hSearch);
-    RECT rc;
-    GetWindowRect(st->hSearch, &rc);
-    MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&rc), 2);
-    HDC dc = GetDCEx(hwnd, nullptr, DCX_CACHE);
-    if (!dc) return;
-    theme::DrawSearchChrome(dc, rc, st->dpi, GetFocus() == st->hSearch,
-                            GetWindowTextLengthW(st->hSearch) == 0, L"Search games...");
-    ReleaseDC(hwnd, dc);
 }
 
 // ---------------------------------------------------------------------------
@@ -4506,22 +4679,33 @@ BOOL DrawProfileItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
     // fighting it for the same pixels. `good` rather than `accent`: accent is this window's
     // "selected / chosen by the app" colour and would read as a second selection bar on a
     // row that may not be selected at all.
+    //
+    // PAUSED, in `warn`, while Game Optimizer has this profile's game suspended: the engine
+    // still governs it, but a green NOW beside "paused by Game Optimizer" read as "running".
+    //
+    // No ON HOLD state while another window is in front: the profile still governs (see
+    // GoverningPillText). NOW and PAUSED take their text colour from theme::PillTextOn - dark
+    // text on the bright fills (founder decision 2026-12-06, "Dark text").
     if (p && st->governingProfile >= 0 &&
         data == static_cast<LRESULT>(st->governingProfile)) {
+        const wchar_t* pillText = GoverningPillText(st->governingPaused);
+        const COLORREF pillBg = st->governingPaused ? pal.warn : pal.good;
+        const COLORREF pillFg = theme::PillTextOn(pillBg);
         // MEASURED, NOT A CONSTANT. [M] A fixed Dp(40) drew "NO..." on the reference machine:
         // "NOW" is a wider word than the three-letter tag that width was copied from, and a
         // constant cannot know that. The AUTO pill in the heavy list already measures; this
-        // is the same expression, so the two tags cannot drift into different sizes.
+        // is the same expression, so the two tags cannot drift into different sizes. It
+        // measures the word actually drawn, NOW or PAUSED.
         // DrawPill consumes Dp(8) per side, and Dp(20) covers that Dp(16) plus slack.
         const int pw =
-            theme::MeasureText(di->hDC, L"NOW", theme::Font::UiSmall, dpi).cx +
+            theme::MeasureText(di->hDC, pillText, theme::Font::UiSmall, dpi).cx +
             theme::Dp(20, dpi);
         const int ph = theme::Dp(15, dpi);
         const int mid = (di->rcItem.top + di->rcItem.bottom) / 2;
         RECT pill;
         SetRect(&pill, t.right - pw, mid - ph / 2, t.right, mid - ph / 2 + ph);
         if (pill.left > t.left) {
-            theme::DrawPill(di->hDC, pill, L"NOW", dpi, pal.good, pal.textOnAccent);
+            theme::DrawPill(di->hDC, pill, pillText, dpi, pillBg, pillFg);
             t.right = pill.left - theme::Dp(6, dpi);
         }
     }
@@ -4726,8 +4910,16 @@ BOOL DrawHeavyItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
         // Successful AUTO keeps the original name floor. A failure gets priority and needs
         // only enough remaining room to identify a short executable such as HYP.exe.
         const int nameFloor = theme::Dp(failed ? 32 : 56, dpi);
+        // A SUCCESSFUL AUTO GOES NEUTRAL WHILE THE RULE IS ON HOLD (review V12, 2026-12-06):
+        // with the game behind or paused the app stays where it was put, but the rule is not
+        // adding anything, and an accent pill read as "being moved right now". Failure pills
+        // keep their danger fill in every state - a refusal is news whether or not the game
+        // is in front. Bright fills take dark text (theme::PillTextOn, founder 2026-12-06).
+        const bool quiet = !failed && st->autoState == AutoPinState::Paused;
+        if (quiet) pillBg = pal.cardBgAlt;
+        const COLORREF pillFg = quiet ? pal.textSecondary : theme::PillTextOn(pillBg);
         if (pill.left > t.left + nameFloor) {
-            theme::DrawPill(di->hDC, pill, pillText, dpi, pillBg, pal.textOnAccent);
+            theme::DrawPill(di->hDC, pill, pillText, dpi, pillBg, pillFg);
             t.right = pill.left - theme::Dp(6, dpi);
             if (t.right < t.left) t.right = t.left;
         }
@@ -4752,7 +4944,7 @@ BOOL DrawHeavyItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
         RECT pill;
         SetRect(&pill, t.right - pw, mid2 - ph / 2, t.right, mid2 - ph / 2 + ph);
         if (pill.left > t.left + theme::Dp(56, dpi)) {
-            theme::DrawPill(di->hDC, pill, pillText, dpi, pal.warn, pal.textOnAccent);
+            theme::DrawPill(di->hDC, pill, pillText, dpi, pal.warn, theme::PillTextOn(pal.warn));
             t.right = pill.left - theme::Dp(6, dpi);
             if (t.right < t.left) t.right = t.left;
         }
@@ -4966,6 +5158,8 @@ void PageControls(SettingsState* st, int page, HWND* out, int& n) {
                         st->hAutoPin, st->hAutoInfo, st->hPctLbl, st->hPct,
                         st->hAutoStatus, st->hVCacheActive,
                         st->hExtreme, st->hExtremeInfo, st->hExtremeStatus,
+                        st->hPauseOthers,
+                        st->hBgPause, st->hBgPauseWarning,
                         st->hIsolateGpu };
     HWND coremap[]  = { st->hMapHdr, st->hTopoText, st->hMapMaskLbl, st->hMapMask,
                         st->hMapReset, st->hMapAdd, st->hMapRemove, st->hMap, st->hMapFail };
@@ -5009,9 +5203,11 @@ void ApplyPageVisibility(SettingsState* st) {
             if (h == st->hGameMaskWarn || h == st->hHeavyMaskWarn ||
                 h == st->hAutoStatus || h == st->hVCacheActive ||
                 h == st->hExtremeStatus ||
+                h == st->hBgPauseWarning ||
                 h == st->hVCacheEffect ||
                 h == st->hVCacheRestoreHint)
-                show = on && GetWindowTextLengthW(h) > 0;
+                show = on && GetWindowTextLengthW(h) > 0 &&
+                       (h != st->hBgPauseWarning || IsChecked(st->hBgPause));
             ShowWindow(h, show ? SW_SHOW : SW_HIDE);
         }
     }
@@ -5053,6 +5249,7 @@ void ApplySettingsFonts(SettingsState* st, HWND hwnd) {
     HWND smalls[] = { st->hGameLbl, st->hGameMaskLbl, st->hHeavyLbl, st->hHeavyMaskLbl,
                       st->hGameMaskWarn, st->hHeavyMaskWarn, st->hPctLbl,
                       st->hAutoStatus, st->hVCacheActive, st->hExtremeStatus,
+                      st->hBgPauseWarning,
                       st->hTopoText, st->hMapMaskLbl,
                       st->hPollLbl, st->hVCacheRestoreHint,
                       st->hVCacheEffect,
@@ -5543,8 +5740,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // test can see them (AJ38), and the same array the fallback row and the page
                 // headings read. Tabs appear in the order they are added.
                 //
-                // THE LABEL IS "Setting", THE IDENTIFIER IS STILL IDC_NAV_GENERAL, and the
-                // split is deliberate. Operator instruction 2026-09-08 renamed the tab; the
+                // THE LABEL IS "Settings", THE IDENTIFIER IS STILL IDC_NAV_GENERAL, and the
+                // split is deliberate. Operator instruction 2026-09-08 renamed the tab (to
+                // "Setting"; founder decision 2026-12-06 made it "Settings"); the
                 // ids, PAGE_GENERAL and the IDC_NAV range checks below are load-bearing
                 // wiring that no user ever reads, and renaming them would touch five call
                 // sites to change nothing on screen. Every USER-FACING "General" moved with
@@ -5592,13 +5790,21 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // phrase is the operator's own, from the request that removed "Add game...".
             st->hAdd = Mk(hwnd, L"BUTTON", L"Add profile...",
                           BS_OWNERDRAW | WS_TABSTOP, IDC_ADD);
-            // The search box is a PLAIN edit; its frame, magnifier and placeholder are drawn
-            // by theme::DrawSearchChrome from the parent's paint - see OverdrawSearchChrome.
+            // The search box is a PLAIN edit inside a painted input box: the frame and the
+            // magnifier are PaintSettings' (theme::DrawSearchChrome), the placeholder is the
+            // EDIT's own (SearchEditProc).
             st->hSearch = Mk(hwnd, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, IDC_SEARCH);
+            // Should the subclass not install, the system cue banner says the same thing, so the
+            // box is never left unlabelled (Council round 3).
+            if (st->hSearch &&
+                !SetWindowSubclass(st->hSearch, SearchEditProc, kSearchSubclassId, 0))
+                SendMessageW(st->hSearch, EM_SETCUEBANNER, FALSE,
+                             reinterpret_cast<LPARAM>(kSearchPlaceholder));
             st->hProfList = Mk(hwnd, L"LISTBOX", L"",
                                LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED |
                                    WS_VSCROLL | WS_TABSTOP,
                                IDC_PROFLIST);
+            theme::ApplyDarkScrollbars(st->hProfList);
             st->hDup = Mk(hwnd, L"BUTTON", L"Duplicate", BS_OWNERDRAW | WS_TABSTOP, IDC_DUP);
             st->hRem = Mk(hwnd, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, IDC_REMOVE);
             st->hRen = Mk(hwnd, L"BUTTON", L"Rename", BS_OWNERDRAW | WS_TABSTOP, IDC_RENAME);
@@ -5639,6 +5845,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED |
                                 WS_VSCROLL | WS_TABSTOP,
                             IDC_HEAVY);
+            theme::ApplyDarkScrollbars(st->hHeavy);
             st->hHeavyPick = Mk(hwnd, L"BUTTON", L"Pick running...",
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYPICK);
             // "Browse..." rather than the old "Add...", and it now does what the name says:
@@ -5725,6 +5932,13 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // hAutoStatus and hVCacheActive beside it do.
             st->hExtremeStatus = Mk(hwnd, L"STATIC", L"", SS_LEFT, IDC_EXTREME_STATUS);
             if (st->hExtremeStatus) ShowWindow(st->hExtremeStatus, SW_HIDE);
+            st->hPauseOthers = Mk(hwnd, L"BUTTON", PauseOthersCheckboxText(),
+                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_PAUSEOTHERS);
+            st->hBgPause = Mk(hwnd, L"BUTTON", BgPauseCheckboxText(),
+                              BS_AUTOCHECKBOX | WS_TABSTOP, IDC_BGPAUSE);
+            st->hBgPauseWarning = Mk(hwnd, L"STATIC", BgPauseWarningText(),
+                                     SS_LEFT, IDC_BGPAUSE_WARNING);
+            if (st->hBgPauseWarning) ShowWindow(st->hBgPauseWarning, SW_HIDE);
 
             st->hMapHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_COREMAP], SS_LEFT, -1);
             st->hTopoText = Mk(hwnd, L"STATIC", TopologyBlock(*st->topo).c_str(),
@@ -5792,7 +6006,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
 
             // Matches the tab above character for character, as hProfHdr and hMapHdr do.
-            // A heading that still said "General" under a tab that says "Setting" is the
+            // A heading that still said "General" under a tab that says "Settings" is the
             // same class of defect as a control whose label and action name different
             // objects - the user cannot tell whether they are on the page they clicked.
             st->hGenHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GENERAL], SS_LEFT, -1);
@@ -5938,15 +6152,18 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // so it stops asking to repaint on every mouse move. The pixels themselves
                 // are now ours - see CheckBoxProc for why this is a subclass and not
                 // BS_OWNERDRAW, which would destroy BM_GETCHECK on these controls.
-                HWND checks[] = { st->hEnabled, st->hAutoPin, st->hExtreme, st->hStartup,
-                                  st->hNotify, st->hVCacheManage, st->hVCacheWarn, st->hCudaGpu };
+                HWND checks[] = { st->hEnabled, st->hAutoPin, st->hExtreme, st->hPauseOthers,
+                                  st->hBgPause,
+                                  st->hStartup, st->hNotify, st->hVCacheManage,
+                                  st->hVCacheWarn, st->hCudaGpu };
                 for (HWND h : checks) {
                     UseClassicChrome(h);
                     if (h) SetWindowSubclass(h, CheckBoxProc, kCheckSubclassId, 0);
                 }
+                // Every CBS_DROPDOWNLIST combo paints itself on the card it sits on, and its
+                // drop-down list gets the dark scrollbar (InstallComboChrome does both).
                 HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask };
-                for (HWND c : combos)
-                    if (c) SetWindowSubclass(c, ComboProc, kComboSubclassId, 0);
+                for (HWND c : combos) theme::InstallComboChrome(c, theme::P().cardBg);
             }
 
             SetChecked(st->hStartup, st->work.startWithWindows);
@@ -6006,6 +6223,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetChecked(st->hVCacheWarn, st->work.showVCacheWarning);
             }
             return 0;
+        case WM_ACTIVATE:
+            // Another window (usually the game) is in front: the sponsor strip stands still.
+            if (st != nullptr) WebSponsorSetStill(st->web, LOWORD(wp) == WA_INACTIVE);
+            break;
         case WM_SIZE:
             // The class deliberately has no CS_HREDRAW/CS_VREDRAW, so a resize only
             // invalidates the newly exposed strip. Every child just moved, so the repaint
@@ -6058,6 +6279,21 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int needH = theme::Dp(700, dpi);
             if (warning.cardH > legacyWarningCardH)
                 needH += warning.cardH - legacyWarningCardH;
+            // Reserve the pause checkbox and its full warning before the first layout exists;
+            // once controls exist, measure the same wrapped text used by LayoutPage.
+            const int pauseTextW =
+                minColumns.rightW - 2 * theme::Dp(theme::metric::kCardPad, dpi) -
+                theme::Dp(18, dpi);
+            const int pauseWarningH =
+                st && st->hBgPauseWarning && measureDc
+                    ? MeasureWrappedStaticHeight(st->hBgPauseWarning, measureDc,
+                                                 pauseTextW, dpi, false)
+                    : theme::Dp(96, dpi);
+            needH += theme::Dp(theme::metric::kGapTight, dpi) +
+                     theme::Dp(theme::metric::kButtonH, dpi) +
+                     theme::Dp(theme::metric::kGapTight, dpi) +
+                     theme::Dp(theme::metric::kButtonH, dpi) +
+                     theme::Dp(theme::metric::kGapTight, dpi) + pauseWarningH;
             // THE AMD V-CACHE ROW, AND THIS IS ONE OF THE TWO PLACES THAT HAD TO LEARN IT.
             // The other is ShowSettings' wantH; forgetting that one is the defect this
             // project has already shipped once, so both were changed in the same edit and
@@ -6186,12 +6422,18 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC dc = BeginPaint(hwnd, &ps);
             if (dc && st) PaintSettings(st, hwnd, dc);
             EndPaint(hwnd, &ps);
-            // The combo frames and the search chrome go on last and outside the BeginPaint
-            // DC, which is clipped out of every child rect by WS_CLIPCHILDREN.
-            OverdrawPageCombos(st, hwnd);
-            OverdrawSearchChrome(st, hwnd);
+            // Nothing is drawn after EndPaint: the combos paint themselves
+            // (theme::InstallComboChrome) and the search box is a painted input box.
             return 0;
         }
+        case WM_LBUTTONDOWN:
+            // A click on an input box's painted margin focuses its EDIT (FocusInputBoxAt).
+            if (st && (FocusInputBoxAt(st->hSearch, st->searchBox, lp) ||
+                       FocusInputBoxAt(st->hGame, st->gameBox, lp) ||
+                       FocusInputBoxAt(st->hPct, st->pctBox, lp) ||
+                       FocusInputBoxAt(st->hPoll, st->pollBox, lp)))
+                return 0;
+            break;
         case WM_MEASUREITEM: {
             MEASUREITEMSTRUCT* mi = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
             if (!mi || !st) break;
@@ -6250,6 +6492,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (st && wp == kStatusTimer) {
+                // WM_ACTIVATE above is the quick path. This one settles what it cannot: a window
+                // opened behind another program, or a message that never came.
+                WebSponsorSetStill(st->web,
+                                   GetAncestor(GetForegroundWindow(), GA_ROOT) != hwnd);
                 bool relayout = RefreshBlockedLine(st);
                 // Query-only live refresh: one Game Mode registry value and exactly the two
                 // named AMD components. CPU brand/elevation stay on the full one-time probe;
@@ -6326,6 +6572,17 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 break;
             }
             const theme::Palette& pal = theme::P();
+            // A DISABLED EDIT asks WM_CTLCOLORSTATIC, not WM_CTLCOLOREDIT. The three EDITs below
+            // (the search box is the fourth painted input box, but it is never disabled)
+            // sit inside an inputBg box rather than on the card, so a
+            // disabled one erases to inputBg - a cardBg patch inside the box would show - and
+            // its text takes textDim, this app's disabled colour (review W2-S, 2026-12-06).
+            if (msg == WM_CTLCOLORSTATIC && st->inputBrush &&
+                (ctl == st->hGame || ctl == st->hPct || ctl == st->hPoll)) {
+                SetBkColor(dc, pal.inputBg);
+                SetTextColor(dc, pal.textDim);
+                return reinterpret_cast<LRESULT>(st->inputBrush);
+            }
             if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN) {
                 // Every static and checkbox in this window sits ON a card, so it must erase
                 // to cardBg whichever surface the generic helper assumed. A hollow brush
@@ -6342,7 +6599,8 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     ctl == st->hMapHdr || ctl == st->hGpuHdr || ctl == st->hGenHdr) {
                     fg = pal.textPrimary;
                 } else if (ctl == st->hGameMaskWarn || ctl == st->hHeavyMaskWarn ||
-                           ctl == st->hVCacheActive || ctl == st->hMapFail || ctl == st->hGpuFail) {
+                           ctl == st->hVCacheActive || ctl == st->hBgPauseWarning ||
+                           ctl == st->hMapFail || ctl == st->hGpuFail) {
                     // The SAME pal.warn the parked-mask rows use. This row only exists when
                     // it has something to warn about, so unlike hAutoStatus it has no quiet
                     // state to colour differently.
@@ -6457,11 +6715,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     // deliberately not moved by typing - see RefreshProfileList.
                     if (code == EN_CHANGE && !st->loading) {
                         RefreshProfileList(st);
-                        OverdrawSearchChrome(st, hwnd);
                     } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-                        // The focus ring and the placeholder are ours, so they have to be
-                        // repainted when the control gains or loses focus.
-                        OverdrawSearchChrome(st, hwnd);
+                        // The focus ring is the box's; the placeholder repaints with the EDIT.
+                        InvalidateInputBox(hwnd, st->searchBox);
                     }
                     return 0;
                 case IDC_PROFLIST:
@@ -6519,7 +6775,15 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         RefreshAutoPinStatus(st);
                         if (st->hHeavy) InvalidateRect(st->hHeavy, nullptr, TRUE);
                         RepaintChrome(hwnd);
+                    } else if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
+                        InvalidateInputBox(hwnd, st->pctBox);   // the focus ring is ours
                     }
+                    return 0;
+                case IDC_GAME:
+                case IDC_POLL:
+                    // The painted input box carries the focus ring, so it repaints on focus.
+                    if (code == EN_SETFOCUS || code == EN_KILLFOCUS)
+                        InvalidateInputBox(hwnd, id == IDC_GAME ? st->gameBox : st->pollBox);
                     return 0;
                 case IDC_ADD:
                 case IDC_DUP:
@@ -6582,10 +6846,15 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         SendMessageW(st->hHeavy, LB_SETCURSEL,
                                      static_cast<WPARAM>(-1), 0);
                     }
+                    // LB_SETCURSEL sends no LBN_SELCHANGE, so Remove is re-judged here.
+                    SyncHeavyRemoveEnable(st);
                     return 0;
                 }
                 case IDC_HEAVY:
-                    return 0;   // selection only; the buttons above act on it
+                    // Selection only; the buttons above act on it. Remove is lit only while
+                    // the selected row is one of the user's own (review W2-S, 2026-12-06).
+                    if (code == LBN_SELCHANGE) SyncHeavyRemoveEnable(st);
+                    return 0;
                 case IDC_GAMEMASK:
                 case IDC_HEAVYMASK: {
                     HWND combo = (id == IDC_GAMEMASK) ? st->hGameMask : st->hHeavyMask;
@@ -6677,6 +6946,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         SyncAutoPinEnable(st);
                         if (st->hExtremeInfo) InvalidateRect(st->hExtremeInfo, nullptr, TRUE);
                         RepaintChrome(hwnd);
+                    }
+                    return 0;
+                case IDC_BGPAUSE:
+                    if (code == BN_CLICKED && !st->loading) {
+                        ShowWindow(st->hBgPauseWarning,
+                                   IsChecked(st->hBgPause) ? SW_SHOW : SW_HIDE);
+                        SettingsLayout(st, hwnd);
+                        RedrawSettings(hwnd);
+                    }
+                    return 0;
+                case IDC_PAUSEOTHERS:
+                    if (code == BN_CLICKED && !st->loading) {
+                        SettingsLayout(st, hwnd);
+                        RedrawSettings(hwnd);
                     }
                     return 0;
                 case IDC_MAPMASK:
@@ -6911,6 +7194,8 @@ bool PromptName(HWND owner, const wchar_t* prompt, std::wstring& io) {
         ZeroMemory(&wc, sizeof(wc));
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = PromptProc;
+        wc.hIcon = AppIcon();
+        wc.hIconSm = AppIcon();
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
@@ -6982,88 +7267,175 @@ std::wstring BuildInspectReport(SettingsState* st) {
     if (!st->engine) return L"The engine is not running, so nothing is being governed.";
 
     EngineStatus s = st->engine->GetStatus();
-    if (s.governed.empty()) {
+    const bool hasCore0Sample = s.core0IsrDpcPct > 0.0 || s.core0IrqPerSec > 0.0 ||
+                                s.core0Hot || s.core0Dodged;
+    if (s.governed.empty() && s.pausedGames.empty() && !hasCore0Sample &&
+        s.pauseNotice.empty()) {
         return L"No processes are being governed right now, so there is nothing to inspect. "
                L"A profile has to be enabled and its game running before Game Optimizer "
                L"assigns anything.";
+    }
+
+    auto pausedByUs = [&s](DWORD pid) {
+        for (const PausedGameInfo& game : s.pausedGames)
+            if (game.pid == pid) return true;
+        return false;
+    };
+
+    if (!s.pausedGames.empty()) {
+        out += L"Paused by Game Optimizer\r\n";
+        for (const PausedGameInfo& game : s.pausedGames) {
+            const ThreadSuspendState suspend = QueryThreadSuspendState(game.pid);
+            const std::wstring counts = suspend.ok
+                                            ? std::to_wstring(suspend.suspendedThreads) +
+                                                  L" of " + std::to_wstring(suspend.threads)
+                                            : L"unknown";
+            const std::wstring reason = game.manual
+                                            ? L"paused from the tray"
+                                            : L"paused while " + game.pausedBy +
+                                                  L" was in front";
+            out += game.exeName + L" (pid " +
+                   std::to_wstring(static_cast<unsigned long>(game.pid)) +
+                   L") - profile " + game.profile + L"; " + reason +
+                   L"; threads suspended: " + counts + L"; priority: " +
+                   PriorityClassName(ReadPriorityClass(game.pid)) + L"\r\n";
+        }
+        out += L"\r\n";
+    }
+
+    if (!s.pauseNotice.empty()) {
+        out += L"Pause notice\r\n";
+        out += s.pauseNotice + L"\r\n\r\n";
+    }
+
+    if (hasCore0Sample) {
+        out += L"Core 0 driver interrupts\r\n";
+        out += L"DPC+IRQ " + std::to_wstring(std::lround(s.core0IsrDpcPct)) +
+               L"% (" + std::to_wstring(std::lround(s.core0IrqPerSec)) + L" IRQ/s)\r\n";
+        Core0HotState core0;
+        core0.hot = s.core0Hot;
+        core0.lastIsrDpcPct = s.core0IsrDpcPct;
+        core0.lastIrqPerSec = s.core0IrqPerSec;
+        const std::wstring hint = Core0HintText(core0, s.core0Dodged, s.gameMaskHasCore0,
+                                                s.gameMaskCanDodge);
+        if (!hint.empty()) out += hint + L"\r\n";
+        if (s.core0Dodged && !s.core0Hot) {
+            out += L"Game moved off Core 0 (stays until the game exits)\r\n";
+        }
+        out += L"\r\n";
+    }
+
+    if (s.gamePriorityRaised || s.heavyPriorityCapped > 0) {
+        out += L"Extreme game mode\r\n";
+        if (s.gamePriorityRaised) out += L"Game priority: raised to High\r\n";
+        if (s.heavyPriorityCapped > 0) {
+            out += L"Background apps lowered to Normal priority: " +
+                   std::to_wstring(s.heavyPriorityCapped) + L"\r\n";
+        }
+        out += L"\r\n";
     }
 
     // The EXPECTED ids come from the config the engine was last given (*out), not from the
     // working copy in the editor - otherwise an unsaved edit would be reported as a
     // mismatch against an assignment that was never made from it.
     const Config& applied = st->out ? *st->out : st->work;
+    // Set when any row's read-back matched. The caveat that a match proves only storage is
+    // said ONCE, after the last process, rather than on every matching row (review W2-S).
+    bool anyMatched = false;
 
+    // Per-process lines are kept to about 80 characters so each fits one line of the
+    // dialog at its default width (review W2-S, 2026-12-06); a long fact takes two lines.
     for (size_t i = 0; i < s.governed.size(); ++i) {
         const GovernedProcess& g = s.governed[i];
 
         std::wstring nm = g.name.empty() ? std::wstring(L"(unnamed)") : g.name;
-        out += nm + L"  (pid " + std::to_wstring(static_cast<unsigned long>(g.pid)) + L")\r\n";
+        out += nm + L" (pid " + std::to_wstring(static_cast<unsigned long>(g.pid)) + L")\r\n";
+
+        const ThreadSuspendState suspend = QueryThreadSuspendState(g.pid);
+        out += L"    Suspended: " +
+               std::wstring(SuspendedColumnText(pausedByUs(g.pid), suspend)) + L"\r\n";
+        out += L"    Priority: " +
+               std::wstring(PriorityClassName(ReadPriorityClass(g.pid))) + L"\r\n";
 
         const Mask* m = applied.FindMask(g.maskName);
+        std::wstring baseMaskName;
+        std::vector<ULONG> extremeIds;
+        const bool extremeMoved = !g.maskName.empty() && st->topo != nullptr &&
+                                  ResolveExtremeInspectMask(applied, *st->topo, g.maskName,
+                                                            baseMaskName, extremeIds);
+        if (extremeMoved) m = applied.FindMask(baseMaskName);
+        // "Mask for this process", not "Assigned mask": for an elevated or protected process
+        // the next line says nothing was assigned, and "Assigned mask" above "so nothing was
+        // assigned" read as a contradiction (visual gate round 7, final group, 2026-12-07).
         if (g.maskName.empty()) {
-            out += L"    Assigned mask: none - this process is being cleared.\r\n\r\n";
+            out += L"    Mask for this process: none - this process is being cleared.\r\n\r\n";
             continue;
         }
         if (m == nullptr) {
-            out += L"    Assigned mask: \"" + g.maskName +
-                   L"\", which is not in the saved configuration. Nothing was applied.\r\n\r\n";
+            out += L"    Mask for this process: \"" + g.maskName +
+                   L"\" (not in the saved config; nothing applied).\r\n\r\n";
             continue;
         }
 
-        InspectionResult r = InspectProcess(g.pid, m->ids, st->live);
+        const std::vector<ULONG>& expectedIds = extremeMoved ? extremeIds : m->ids;
+        InspectionResult r = InspectProcess(g.pid, expectedIds, st->live);
 
-        out += L"    Assigned mask: \"" + g.maskName + L"\" (" +
-               std::to_wstring(m->ids.size()) + L" processors)\r\n";
+        out += L"    Mask for this process: \"" + g.maskName + L"\" (" +
+               std::to_wstring(expectedIds.size()) + L" processors)\r\n";
+        if (extremeMoved) {
+            out += L"    Moved by Extreme game mode: base mask \"" + baseMaskName +
+                   L"\" without Core 0.\r\n";
+        }
 
         if (g.blocked) {
-            out += L"    Game Optimizer could not apply this mask - the process is elevated or "
-                   L"protected. Nothing was assigned to it.\r\n";
+            out += L"    Not applied: the process is elevated or protected, so nothing was "
+                   L"assigned.\r\n";
         }
 
         if (!r.opened) {
-            out += L"    Read-back: this process could not be opened for querying (access "
-                   L"denied, or it has exited).\r\n";
+            out += L"    Read-back: could not open the process (access denied, or it has "
+                   L"exited).\r\n";
         } else if (r.assignmentMatches) {
+            anyMatched = true;
             out += L"    Read-back: Windows reports the same " +
-                   std::to_wstring(r.actualIds.size()) +
-                   L" ids Game Optimizer assigned. That confirms the assignment was STORED. "
-                   L"It is not evidence that the scheduler is honouring it.\r\n";
+                   std::to_wstring(r.actualIds.size()) + L" ids Game Optimizer assigned.\r\n";
         } else if (r.actualIds.empty()) {
-            out += L"    Read-back: Windows reports no default CPU sets for this process - "
-                   L"nothing is assigned to it right now.\r\n";
+            out += L"    Read-back: Windows reports no default CPU sets; none assigned now.\r\n";
         } else {
             out += L"    Read-back: Windows reports " + std::to_wstring(r.actualIds.size()) +
-                   L" ids, which are not the ones Game Optimizer assigned. Something else has "
-                   L"changed this process's CPU sets.\r\n";
+                   L" other ids; something else changed its CPU sets.\r\n";
         }
 
         if (r.totalInMask > 0 && r.parkedInMask == r.totalInMask) {
             out += L"    Parked: all " + std::to_wstring(r.totalInMask) +
-                   L" processors in this mask are currently parked - Windows may ignore "
-                   L"this assignment.\r\n";
+                   L" of this mask's processors are parked; Windows may ignore it.\r\n";
         } else if (r.parkedInMask > 0) {
-            out += L"    Parked: " + std::to_wstring(r.parkedInMask) + L" of " +
+            out += L"    Parked: " + std::to_wstring(r.parkedInMask) + L" of this mask's " +
                    std::to_wstring(r.totalInMask) +
-                   L" processors in this mask are currently parked - Windows may ignore "
-                   L"this assignment.\r\n";
+                   L" processors are parked; Windows may ignore it.\r\n";
         } else {
-            out += L"    Parked: none of the " + std::to_wstring(r.totalInMask) +
-                   L" processors in this mask are parked right now.\r\n";
+            out += L"    Parked: none of this mask's " + std::to_wstring(r.totalInMask) +
+                   L" processors are parked right now.\r\n";
         }
 
         if (!r.opened) {
             out += L"    Affinity mask: not readable for this process.\r\n";
         } else if (r.hasRestrictiveAffinity) {
-            out += L"    Affinity mask: something else has restricted this process to " +
-                   HexMask(r.processAffinity) + L" of the machine's " +
-                   HexMask(r.systemAffinity) +
-                   L". Windows respects an affinity mask above any conflicting CPU Set "
-                   L"assignment, so this can defeat the mask entirely.\r\n";
+            out += L"    Affinity mask: restricted by something else to " +
+                   HexMask(r.processAffinity) + L" of " + HexMask(r.systemAffinity) +
+                   L".\r\n";
+            out += L"    Windows puts an affinity mask above CPU Sets, so this can defeat "
+                   L"the mask.\r\n";
         } else {
             out += L"    Affinity mask: none set - the process may use the whole machine.\r\n";
         }
 
         out += L"\r\n";
+    }
+
+    if (anyMatched) {
+        out += L"A matching read-back confirms the assignment was STORED; it is not evidence "
+               L"that the scheduler is honoring it.\r\n";
     }
 
     return out;
@@ -7072,13 +7444,46 @@ std::wstring BuildInspectReport(SettingsState* st) {
 void InspectLayout(InspectState* st, HWND hwnd) {
     const int d = st->dpi;
     const int M = MulDiv(12, d, 96), RH = MulDiv(23, d, 96), BW = MulDiv(90, d, 96);
-    const int introH = MulDiv(92, d, 96);
+    int introH = MulDiv(92, d, 96);
     RECT rc; GetClientRect(hwnd, &rc);
     const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+    // The intro is measured, not trusted to fit a fixed 92 px: its wording grew (review W2-S,
+    // 2026-12-06) and a STATIC clips its last line silently. Never SHORTER than 92 px, so a
+    // short wrap leaves today's spacing; a taller wrap takes the room from the body below.
+    if (st->hIntro && cw > 2 * M) {
+        const std::wstring intro = GetText(st->hIntro);
+        HDC mdc = GetDC(st->hIntro);
+        if (mdc) {
+            HFONT f = reinterpret_cast<HFONT>(SendMessageW(st->hIntro, WM_GETFONT, 0, 0));
+            HGDIOBJ old = f ? SelectObject(mdc, f) : nullptr;
+            RECT mr = { 0, 0, cw - 2 * M, 0 };
+            DrawTextW(mdc, intro.c_str(), static_cast<int>(intro.size()), &mr,
+                      DT_CALCRECT | DT_WORDBREAK | DT_EXPANDTABS);
+            if (old && old != HGDI_ERROR) SelectObject(mdc, old);
+            ReleaseDC(st->hIntro, mdc);
+            if (mr.bottom > introH) introH = mr.bottom;
+        }
+    }
     MoveWindow(st->hIntro, M, M, cw - 2 * M, introH, TRUE);
     int textTop = M + introH + MulDiv(6, d, 96);
     int textH = ch - textTop - M - RH - MulDiv(10, d, 96);
     if (textH < MulDiv(60, d, 96)) textH = MulDiv(60, d, 96);
+    // A WHOLE NUMBER OF LINES (review W2-S, 2026-12-06), so the last visible line of the body
+    // is never cut in half. The client edge costs what the EDIT's own window and client
+    // heights differ by - measured, so it is right at every DPI (Council round 1: the system
+    // metric is not per-monitor). The spare pixels are left below the EDIT. With no
+    // measurable font the old height stands.
+    const int lineH = ControlTextHeight(st->hText, nullptr);
+    int frame = 2 * GetSystemMetrics(SM_CYEDGE);
+    RECT wr, cr;
+    if (GetWindowRect(st->hText, &wr) && GetClientRect(st->hText, &cr)) {
+        const int measured = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+        if (measured >= 0) frame = measured;
+    }
+    if (lineH > 0) {
+        const int lines = (textH - frame) / lineH;
+        if (lines >= 1) textH = lines * lineH + frame;
+    }
     MoveWindow(st->hText, M, textTop, cw - 2 * M, textH, TRUE);
     MoveWindow(st->hClose, cw - M - BW, ch - M - RH, BW, RH, TRUE);
 }
@@ -7100,15 +7505,26 @@ LRESULT CALLBACK InspectProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 L"This shows what Game Optimizer assigned and what Windows reports back. It "
                 L"cannot show where a process is actually running: reading that would mean "
                 L"running code inside the process, and this app never injects anything. A "
-                L"matching read-back is not proof the assignment took effect - measured on "
-                L"this machine, Windows accepted a mask of 16 parked processors, echoed all "
-                L"16 back, and ran the threads on the other CCD anyway. The parked and "
+                L"matching read-back is not proof the assignment took effect - on the machine "
+                L"Game Optimizer was developed on, Windows accepted a mask of 16 parked "
+                L"processors, echoed all 16 back, and ran the threads on the other CCD "
+                L"anyway. The parked and "
                 L"affinity lines are the two things that can prevent a mask taking effect.",
                 SS_LEFT, -1);
-            st->hText = Mk(hwnd, L"EDIT", st->body.c_str(),
+            // CREATED EMPTY, THEN FILLED. With Extreme game mode on a busy machine the report
+            // runs to hundreds of processes, and an EDIT created with that much initial text is
+            // not created at all: the dialog showed its intro over an empty grey area (visual
+            // gate round 7, 2026-12-07). [M] probe `scratchpad\edlong`: CreateWindowExW returns
+            // null for 120,000 characters of initial text; created empty, with EM_SETLIMITTEXT 0
+            // and then WM_SETTEXT, it holds all 120,000.
+            st->hText = Mk(hwnd, L"EDIT", L"",
                            ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL |
                                WS_TABSTOP,
                            200, WS_EX_CLIENTEDGE);
+            if (st->hText) {
+                SendMessageW(st->hText, EM_SETLIMITTEXT, 0, 0);
+                SetWindowTextW(st->hText, st->body.c_str());
+            }
             st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
             FontApply fa; fa.f = st->font;
             EnumChildWindows(hwnd, ApplyFontProc, reinterpret_cast<LPARAM>(&fa));
@@ -7148,6 +7564,8 @@ void ShowInspectReport(SettingsState* st, HWND owner) {
         ZeroMemory(&wc, sizeof(wc));
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = InspectProc;
+        wc.hIcon = AppIcon();
+        wc.hIconSm = AppIcon();
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
@@ -7322,6 +7740,11 @@ void ShowSettings(HWND owner, Config& cfg, const Topology& topo, Engine& engine)
     // A window that opens at the work-area height is a cosmetic outcome; a card that
     // overruns the sponsor band is the defect this project is named for.
     wantH += theme::Dp(theme::metric::kGapTight, dpi) + theme::Dp(34, dpi);
+    // ponytail: reserve the full warning at creation time. The upgrade path is to create the
+    // controls before sizing the first window and use their measured wrapped height here too.
+    wantH += theme::Dp(theme::metric::kGapTight, dpi) +
+             theme::Dp(theme::metric::kButtonH, dpi) +
+             theme::Dp(theme::metric::kGapTight, dpi) + theme::Dp(96, dpi);
     // 🔴 RE-EXAMINED 2026-09-09 AND DELIBERATELY NOT REDUCED, the same day and by the same
     // arithmetic as the minimum above - which is the point: this is the computation that gets
     // forgotten, so it gets the note even when the answer is "no change".

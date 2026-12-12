@@ -177,6 +177,9 @@ const wchar_t* const kVCacheAgentImage = L"amd3dvcacheUser.exe";
 // ---- Paths -----------------------------------------------------------------
 
 std::wstring GetConfigDir() {
+#ifdef CD_WEBVIEW_SPONSOR_HARNESS
+    return L".";  // The test launcher sets its working directory to the evidence folder.
+#else
     static const std::wstring dir = []() -> std::wstring {
         const std::wstring base = LocalAppDataBase();
         if (base.empty()) return std::wstring();
@@ -189,6 +192,7 @@ std::wstring GetConfigDir() {
         return full;
     }();
     return dir;
+#endif
 }
 
 std::wstring GetConfigPath() {
@@ -294,6 +298,36 @@ bool IEquals(const std::wstring& a, const std::wstring& b) {
     return ::CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()),
                                   b.c_str(), static_cast<int>(b.size()),
                                   TRUE) == CSTR_EQUAL;
+}
+
+bool GlobMatchI(const std::wstring& pattern, const std::wstring& text) {
+    size_t patternPos = 0;
+    size_t textPos = 0;
+    size_t starPos = std::wstring::npos;
+    size_t starTextPos = 0;
+
+    // Keep only the latest star as the backtracking point. This is linear for the common
+    // wildcard case and avoids recursively exploring the same suffix exponentially.
+    while (textPos < text.size()) {
+        if (patternPos < pattern.size() && pattern[patternPos] != L'*' &&
+            (pattern[patternPos] == L'?' ||
+             ::CompareStringOrdinal(pattern.c_str() + patternPos, 1,
+                                    text.c_str() + textPos, 1, TRUE) == CSTR_EQUAL)) {
+            ++patternPos;
+            ++textPos;
+        } else if (patternPos < pattern.size() && pattern[patternPos] == L'*') {
+            starPos = patternPos++;
+            starTextPos = textPos;
+        } else if (starPos != std::wstring::npos) {
+            patternPos = starPos + 1;
+            textPos = ++starTextPos;
+        } else {
+            return false;
+        }
+    }
+
+    while (patternPos < pattern.size() && pattern[patternPos] == L'*') ++patternPos;
+    return patternPos == pattern.size();
 }
 
 bool ParseIntW(const std::wstring& s, int& out) {

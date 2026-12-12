@@ -640,6 +640,8 @@ DomainTag TagFor(const std::wstring& name, bool selectable) {
     else if (StartsWith(name, L"CCD"))          { t.text = L"ccd";    t.bg = p.cacheDomain; }
     else if (StartsWith(name, L"All"))          { t.text = L"all";    t.bg = p.cacheDomain; }
     else                                        { t.text = L"domain"; t.bg = p.cacheDomain; }
+    // Dark text on the bright domain fills, as on every pill (founder decision 2026-12-06).
+    if (selectable) t.fg = theme::PillTextOn(t.bg);
     return t;
 }
 
@@ -1081,6 +1083,10 @@ LRESULT CALLBACK CoreMapProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // control keyboard-reachable even if the creator forgot the style bit.
         SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | WS_TABSTOP);
         st->dpi = static_cast<int>(QueryDpi(h));
+        // The map's own vertical scroll bar, dark like every other scrolling surface here
+        // (documented SetWindowTheme route; a Windows without the class keeps the light bar;
+        // Council round 2, 2026-12-06).
+        theme::ApplyDarkScrollbars(h);
         Layout(h, st, 0);
         if (GetWindowLongW(h, GWL_STYLE) & WS_VISIBLE) {
             SetTimer(h, kTimerParked, kParkedPeriodMs, nullptr);

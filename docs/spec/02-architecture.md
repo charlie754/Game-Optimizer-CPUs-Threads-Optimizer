@@ -366,7 +366,7 @@ Consequences carried through the design:
   affinity mask.
 - **That report cannot show where a process is actually running, and it says so in its own
   text.** Sampling placement means running `GetCurrentProcessorNumberEx` inside the target
-  process, which means injecting code; this app never injects and uses no undocumented calls.
+  process, which means injecting code; this app never injects.
   So Inspect reports what was assigned plus the two documented routes into silent-ignore —
   parked processors and a restrictive affinity mask — and never that a mask took effect.
 - The core map draws live `Parked` state, and Settings **warns when a selected mask is
@@ -376,7 +376,13 @@ Consequences carried through the design:
   game.
 
 **Requested access rights are the minimum that works, deliberately.**
-`PROCESS_SET_LIMITED_INFORMATION` and `PROCESS_QUERY_LIMITED_INFORMATION` only. The app
+`PROCESS_SET_LIMITED_INFORMATION` and `PROCESS_QUERY_LIMITED_INFORMATION` only, for placing
+processes. Two opt-in features (v0.7.0) are the exceptions. Extreme game mode also requests
+`PROCESS_SET_INFORMATION` on the game's main process and on heavy and auto-pinned apps, to change
+their priority; those changes are not journalled. Background game pause also requests
+`PROCESS_SUSPEND_RESUME` and `PROCESS_SET_INFORMATION` on the game it pauses, and calls the
+undocumented `NtSuspendProcess` and `NtResumeProcess`. It keeps its own crash record,
+`%LOCALAPPDATA%\GameOptimizer\suspended.journal`, written before the suspend. The app
 never requests `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_VM_OPERATION` or
 `PROCESS_ALL_ACCESS` — see [risks §2](03-risks.md).
 

@@ -13,6 +13,7 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -20,7 +21,11 @@
 #include "agent_transition.h"
 #include "applier.h"
 #include "apply_rules.h"
+#include "bgpause_policy.h"
+#include "bgpause_text.h"
+#include "dpc_monitor.h"
 #include "procwatch.h"
+#include "suspender.h"
 #include "util.h"
 
 namespace cd {
@@ -36,6 +41,101 @@ namespace {
 inline bool IsReservedPid(DWORD pid) {
     return pid == 0 || pid == 4;
 }
+
+struct PriorityChange {
+    DWORD pid = 0;
+    ULONGLONG creationTime = 0;
+    DWORD originalClass = 0;
+};
+
+struct Core0DodgeRecord {
+    std::wstring profile;
+    DWORD pid = 0;
+    ULONGLONG creationTime = 0;
+};
+
+typedef std::pair<DWORD, ULONGLONG> PriorityKey;
+
+bool CreationTimeOnHandle(HANDLE process, ULONGLONG& out) {
+    FILETIME created = {}, exited = {}, kernel = {}, user = {};
+    if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return false;
+    out = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) |
+          static_cast<ULONGLONG>(created.dwLowDateTime);
+    return out != 0;
+}
+
+bool LiveProcessMatchesCreation(DWORD pid, ULONGLONG expectedCreationTime) {
+    if (pid == 0 || expectedCreationTime == 0) return false;
+    HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (process == nullptr) return false;
+    ULONGLONG liveCreation = 0;
+    const bool matches = CreationTimeOnHandle(process, liveCreation) &&
+                         liveCreation == expectedCreationTime;
+    ::CloseHandle(process);
+    return matches;
+}
+
+bool OpenPriorityProcess(DWORD pid, ULONGLONG expectedCreationTime,
+                         HANDLE& process, DWORD& error) {
+    process = nullptr;
+    error = ERROR_SUCCESS;
+    if (pid == 0 || expectedCreationTime == 0) {
+        error = ERROR_INVALID_DATA;
+        return false;
+    }
+
+    SetLastError(ERROR_SUCCESS);
+    process = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
+                           FALSE, pid);
+    if (process == nullptr) {
+        error = GetLastError();
+        return false;
+    }
+
+    ULONGLONG liveCreationTime = 0;
+    if (!CreationTimeOnHandle(process, liveCreationTime)) {
+        error = GetLastError();
+        if (error == ERROR_SUCCESS) error = ERROR_INVALID_DATA;
+        CloseHandle(process);
+        process = nullptr;
+        return false;
+    }
+    if (liveCreationTime != expectedCreationTime) {
+        error = ERROR_INVALID_DATA;
+        CloseHandle(process);
+        process = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void LogPriorityRefusalOnce(std::set<PriorityKey>& refusals,
+                            DWORD pid, ULONGLONG creationTime,
+                            const wchar_t* action, DWORD error) {
+    if (!refusals.insert(std::make_pair(pid, creationTime)).second) return;
+    LogLine(L"engine: %s priority for pid %lu was refused (err %lu); not retried this run",
+            action, static_cast<unsigned long>(pid), static_cast<unsigned long>(error));
+}
+
+void LogCore0StateChange(const Core0HotState& state, bool dodged, bool gameMaskHasCore0,
+                         bool maskCanDodge = true) {
+    const std::wstring hint = Core0HintText(state, dodged, gameMaskHasCore0, maskCanDodge);
+    if (hint.empty()) {
+        LogLine(L"engine: Core 0 is cold");
+    } else {
+        LogLine(L"engine: %s", hint.c_str());
+    }
+}
+
+#ifdef CD_TESTS
+bool ConsumeSnapshotFailureForTests(std::atomic<int>& remaining) {
+    int count = remaining.load(std::memory_order_relaxed);
+    while (count > 0 &&
+           !remaining.compare_exchange_weak(count, count - 1, std::memory_order_relaxed)) {
+    }
+    return count > 0;
+}
+#endif
 
 // NOTIFYICONDATA::szTip is 128 wide chars INCLUDING the terminator. A longer string is
 // silently rejected by the shell - the icon simply keeps its old tip - so truncate here
@@ -69,6 +169,28 @@ bool SameGoverned(const std::vector<GovernedProcess>& a,
     return true;
 }
 
+bool SamePausedGames(const std::vector<PausedGameInfo>& a,
+                     const std::vector<PausedGameInfo>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].profile != b[i].profile || a[i].exeName != b[i].exeName ||
+            a[i].pid != b[i].pid || a[i].manual != b[i].manual ||
+            a[i].pausedBy != b[i].pausedBy) return false;
+    }
+    return true;
+}
+
+bool SamePausableGames(const std::vector<PausableGameInfo>& a,
+                       const std::vector<PausableGameInfo>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].profile != b[i].profile || a[i].exeName != b[i].exeName ||
+            a[i].pid != b[i].pid || a[i].paused != b[i].paused ||
+            a[i].inFront != b[i].inFront) return false;
+    }
+    return true;
+}
+
 // Everything the tray would render. lastTickMs is deliberately excluded: it jitters by a
 // millisecond on every tick and would otherwise post a window message four times a second
 // forever.
@@ -84,11 +206,20 @@ bool StatusEquivalent(const EngineStatus& a, const EngineStatus& b) {
         // It does not jitter - it changes only when a process starts or exits - so it cannot
         // cause the per-tick message storm lastTickMs would.
         && a.amdVCacheAgentActive == b.amdVCacheAgentActive
+        && a.core0Hot == b.core0Hot
+        && a.core0Dodged == b.core0Dodged
+        && a.gameMaskCanDodge == b.gameMaskCanDodge
+        && a.gamePriorityRaised == b.gamePriorityRaised
+        && a.heavyPriorityCapped == b.heavyPriorityCapped
         && a.profileName == b.profileName
         && a.gameMaskName == b.gameMaskName
         && a.heavyMaskName == b.heavyMaskName
         && a.tooltip == b.tooltip
-        && SameGoverned(a.governed, b.governed);
+        && SameGoverned(a.governed, b.governed)
+        && SamePausedGames(a.pausedGames, b.pausedGames)
+        && SamePausableGames(a.pausableGames, b.pausableGames)
+        && a.pauseNotice == b.pauseNotice
+        && a.pauseNoticeSeq == b.pauseNoticeSeq;
 }
 
 // Resolve a mask NAME to CPU Set Ids. An empty name means "clear" and is legal. A non-empty
@@ -126,6 +257,25 @@ std::vector<std::wstring> GameSpecs(const Profile& p) {
     return specs;
 }
 
+// Whether a LIVE process belongs to this game, for SuspendOptions::isGameProcess: the matcher
+// the tick's FindBySpec applies to the same specs, asked by the suspender against its own
+// process table at each foreground check, so a process the game started after the last tick
+// counts too (Council round 19b, 2026-12-10).
+// ponytail: a path spec reads every live process's path at each check (one OpenProcess each,
+// four checks per pause); a name spec reads none. Upgrade path: reuse the tick snapshot's
+// cached paths for processes whose creation time it already holds.
+std::function<bool(DWORD, const std::wstring&)> GameProcessMatcher(const Profile& profile) {
+    const std::vector<std::wstring> specs = GameSpecs(profile);
+    return [specs](DWORD pid, const std::wstring& name) {
+        for (size_t s = 0; s < specs.size(); ++s) {
+            const std::wstring path =
+                SpecIsPath(specs[s]) ? ReadProcessImagePath(pid) : std::wstring();
+            if (SpecMatchesProcess(specs[s], name, path)) return true;
+        }
+        return false;
+    };
+}
+
 // Lowest live, non-reserved pid matching ANY of the profile's candidates, or false when the
 // profile matches nothing. Lowest rather than first-seen so the choice is deterministic
 // across ticks and across the two callers below.
@@ -145,6 +295,54 @@ bool LowestLiveGamePid(const ProcessSnapshot& snap, const Profile& p, DWORD& out
     return found;
 }
 
+std::vector<DWORD> MatchedGamePids(const ProcessSnapshot& snap, const Profile& profile) {
+    std::vector<DWORD> matchedPids;
+    const std::vector<std::wstring> specs = GameSpecs(profile);
+    for (size_t s = 0; s < specs.size(); ++s) {
+        const std::vector<DWORD> hits = snap.FindBySpec(specs[s]);
+        matchedPids.insert(matchedPids.end(), hits.begin(), hits.end());
+    }
+    std::sort(matchedPids.begin(), matchedPids.end());
+    matchedPids.erase(std::unique(matchedPids.begin(), matchedPids.end()), matchedPids.end());
+    return matchedPids;
+}
+
+bool GameOwnsForeground(const ProcessSnapshot& snap, const std::vector<DWORD>& matchedPids,
+                        DWORD foregroundPid) {
+    if (foregroundPid == 0) return false;
+    for (DWORD pid : matchedPids) {
+        if (pid == foregroundPid) return true;
+        const std::vector<DWORD> family = snap.Descendants(pid);
+        if (std::find(family.begin(), family.end(), foregroundPid) != family.end()) return true;
+    }
+    return false;
+}
+
+std::vector<PauseCandidateProc> BuildPauseCandidates(
+    const ProcessSnapshot& snap, const Config& cfg, const Profile& profile, DWORD foregroundPid,
+    const std::set<DWORD>& selfFamily) {
+    const std::vector<DWORD> matchedPids = MatchedGamePids(snap, profile);
+    std::vector<PauseCandidateProc> candidates;
+    candidates.reserve(matchedPids.size());
+    for (size_t m = 0; m < matchedPids.size(); ++m) {
+        const DWORD pid = matchedPids[m];
+        const ProcInfo* pi = snap.Find(pid);
+        if (pi == nullptr) continue;
+        PauseCandidateProc candidate;
+        candidate.pid = pid;
+        candidate.creationTime = pi->creationTime;
+        ReadWorkingSetBytes(pid, candidate.workingSetBytes);
+        candidate.threadCount = pi->threadCount;
+        candidate.hasWindow = !EnumGameWindows(pid).empty();
+        candidate.isForeground = pid == foregroundPid;
+        candidate.isSelfOrChild = selfFamily.count(pid) != 0;
+        candidate.excluded = cfg.IsExcluded(pi->name);
+        candidate.reserved = IsReservedPid(pid);
+        candidates.push_back(candidate);
+    }
+    return candidates;
+}
+
 bool ResolveMask(const Config& cfg, const std::wstring& name, std::vector<ULONG>& ids) {
     ids.clear();
     if (name.empty()) return true;
@@ -162,6 +360,112 @@ bool ResolveMask(const Config& cfg, const std::wstring& name, std::vector<ULONG>
 
 bool ExtremeSweepActive(const Profile& p) {
     return p.extremeMode && !p.heavyMask.empty();
+}
+
+std::wstring SkipCore0MaskName(const std::wstring& gameMaskName) {
+    return gameMaskName + L" (skip Core 0)";
+}
+
+bool ShouldRepauseNullForeground(bool enginePaused, const Profile* setting, bool manual,
+                                const Profile* pauser, const Profile* front) {
+    if (!manual && front != nullptr && front->enabled && !front->pauseOthers) return false;
+    return !enginePaused && setting != nullptr && setting->enabled &&
+           setting->pauseInBackground &&
+           (manual || pauser == nullptr || pauser->pauseOthers);
+}
+
+bool NullForegroundHasNewPress(unsigned previousInput, unsigned currentInput) {
+    return (currentInput & ~previousInput) != 0;
+}
+
+bool NullForegroundEntryOwnsForeground(
+    DWORD foregroundPid, DWORD recordPid, const std::vector<DWORD>& recordDescendants) {
+    if (foregroundPid == 0) return false;
+    if (foregroundPid == recordPid) return true;
+    return std::find(recordDescendants.begin(), recordDescendants.end(), foregroundPid) !=
+           recordDescendants.end();
+}
+
+// Windows reports NO foreground window from the moment a game is chosen until that game's own
+// window thread takes the activation. So while it stays NULL the switch is still pending, and the
+// decision waits: 600 ms after the last NULL sample, at most 10 s after the episode began. A fixed
+// 600 ms from the start suspended a large game again before it could answer (nine times in a row
+// for PBZ on 2026-12-11, until the operator used the tray). With no switch input (mouse button,
+// Alt, Tab, Win) in the 2 s before the episode or during it, the NULL is more likely a display
+// change than a choice: at most 3 s, which still covers a switch made with a controller.
+// ponytail: the bounds do not tell a slow game from a foreground that belongs to nobody. Probe the
+// game's window with WM_NULL to tell them apart if that ever matters.
+ULONGLONG NullForegroundDeadline(ULONGLONG startedMs, ULONGLONG lastNullMs, ULONGLONG inputMs) {
+    const ULONGLONG cap = inputMs + 2000ull >= startedMs ? 10000ull : 3000ull;
+    return (std::min)(lastNullMs + 600ull, startedMs + cap);
+}
+
+std::vector<size_t> SelectForegroundResumes(
+    const std::vector<std::pair<DWORD, ULONGLONG>>& paused, DWORD foregroundPid,
+    const std::function<Descent(DWORD, DWORD, ULONGLONG)>& descent) {
+    std::vector<size_t> selected;
+    if (foregroundPid == 0) return selected;
+
+    for (size_t i = 0; i < paused.size(); ++i) {
+        if (paused[i].first == foregroundPid) selected.push_back(i);
+    }
+    if (!selected.empty()) return selected;
+
+    for (size_t i = 0; i < paused.size(); ++i) {
+        if (descent(foregroundPid, paused[i].first, paused[i].second) == Descent::Yes) {
+            selected.push_back(i);
+        }
+    }
+    return selected;
+}
+
+// The synthetic E1 name is intentionally absent from the saved Config. Settings and the
+// Inspect view still need the exact ids that the watcher assigned, so resolve that name back
+// to its saved base mask and apply the same topology transform E1 used.
+bool ResolveExtremeInspectMask(const Config& cfg, const Topology& topo,
+                               const std::wstring& maskName,
+                               std::wstring& baseMaskName,
+                               std::vector<ULONG>& ids) {
+    const std::wstring suffix = L" (skip Core 0)";
+    if (maskName.size() <= suffix.size() ||
+        !IEquals(maskName.substr(maskName.size() - suffix.size()), suffix)) {
+        return false;
+    }
+    const std::wstring baseName = maskName.substr(0, maskName.size() - suffix.size());
+    const Mask* base = cfg.FindMask(baseName);
+    if (base == nullptr) return false;
+    baseMaskName = base->name;
+    ids = StripCore0Ids(topo, base->ids);
+    return true;
+}
+
+namespace {
+
+bool IsNormalInputDesktop() {
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (desktop == nullptr) return false;
+
+    wchar_t name[64] = {};
+    DWORD needed = 0;
+    const bool read = GetUserObjectInformationW(desktop, UOI_NAME, name,
+                                                static_cast<DWORD>(sizeof(name)), &needed) != FALSE;
+    const bool normal = read && IEquals(name, L"Default");
+    CloseDesktop(desktop);
+    return normal;
+}
+
+}  // namespace
+
+bool HeavyPriorityNeedsCap(DWORD priorityClass) {
+    return priorityClass == ABOVE_NORMAL_PRIORITY_CLASS ||
+           priorityClass == HIGH_PRIORITY_CLASS;
+}
+
+bool GamePriorityNeedsRaise(DWORD priorityClass) {
+    return priorityClass == IDLE_PRIORITY_CLASS ||
+           priorityClass == BELOW_NORMAL_PRIORITY_CLASS ||
+           priorityClass == NORMAL_PRIORITY_CLASS ||
+           priorityClass == ABOVE_NORMAL_PRIORITY_CLASS;
 }
 
 bool ExtremeSweepEligible(const Config& cfg,
@@ -551,18 +855,40 @@ size_t ExtremeSweptNotAppliedCount(const EngineStatus& st) {
 // ---------------------------------------------------------------------------
 
 std::wstring BuildTooltip(const EngineStatus& st) {
-    if (st.paused || !st.active)
-        return ClampTip(L"Game Optimizer - idle");
+    std::wstring base;
+    if (st.paused || !st.active) {
+        base = L"Game Optimizer - idle";
+    } else {
+        std::wstring head = st.profileName + L": " + st.gameMaskName;
+        // PROCESSES, NOT APPS: every count here is of processes (one app can run many),
+        // and the Profiles page counts "N processes in M apps". The degraded shape said
+        // "apps blocked" until the founder's 2026-12-07 decision ("Say processes").
 
-    std::wstring head = st.profileName + L": " + st.gameMaskName;
-
-    if (st.blockedCount > 0) {
-        int total = st.gameProcCount + st.heavyCount;
-        return ClampTip(head + L" - " + std::to_wstring(st.blockedCount)
-                        + L" of " + std::to_wstring(total) + L" apps blocked");
+        if (st.blockedCount > 0) {
+            int total = st.gameProcCount + st.heavyCount;
+            base = head + L" - " + std::to_wstring(st.blockedCount)
+                   + L" of " + std::to_wstring(total) + L" processes not moved";
+        } else {
+            base = head + L" - " + std::to_wstring(st.heavyCount)
+                   + L" processes on " + st.heavyMaskName;
+        }
     }
-    return ClampTip(head + L" - " + std::to_wstring(st.heavyCount)
-                    + L" apps on " + st.heavyMaskName);
+
+    std::vector<std::wstring> pausedNames;
+    for (size_t i = 0; i < st.pausedGames.size(); ++i) {
+        pausedNames.push_back(st.pausedGames[i].exeName);
+    }
+    const std::wstring suffix = PausedTooltipSuffix(pausedNames);
+    if (base.size() + suffix.size() <= 127) return base + suffix;
+
+    // Keep the pause fact visible even when a profile name is unusually long. Truncating the
+    // combined string would otherwise cut the only part of the tooltip that explains why the
+    // background game stopped rendering.
+    if (suffix.size() >= 127) return suffix.substr(suffix.size() - 127);
+    const size_t baseLimit = 127 - suffix.size();
+    if (baseLimit <= 3) return suffix;
+    std::wstring shortened = base.substr(0, baseLimit - 3) + L"...";
+    return shortened + suffix;
 }
 
 // ---------------------------------------------------------------------------
@@ -609,6 +935,39 @@ struct Engine::Impl {
         bool journalled = false;
     };
 
+    struct ActivePause {
+        Profile profile;
+        std::wstring exeName;
+        SuspendRecord record;
+        std::vector<GameWindow> windows;
+        bool manual = false;
+        std::wstring pausedBy;
+        ULONGLONG resumeFailedAtMs = 0;
+    };
+
+    struct PauseTargetCache {
+        std::vector<std::pair<DWORD, ULONGLONG>> key;
+        DWORD pid = 0;
+        ULONGLONG creationTime = 0;
+        std::wstring exeName;
+        ULONGLONG computedAtMs = 0;
+        // The foreground the target was chosen under. A game in front has no target (rule R2),
+        // so the target is chosen again when the foreground changes, not up to 2 s later (C109).
+        DWORD foregroundPid = 0;
+        bool live = false;
+        bool hasTarget = false;
+    };
+
+    struct NullForegroundEpisode {
+        bool holding = false;
+        ULONGLONG lastHoldingMs = 0;
+        bool active = false;
+        ULONGLONG startedMs = 0;
+        ULONGLONG deadlineMs = 0;
+        bool latched = false;
+        std::map<std::wstring, ActivePause> resumed;
+    };
+
     // --- guarded by mu ---------------------------------------------------------------
     mutable std::mutex mu;
     Config cfg;
@@ -618,6 +977,7 @@ struct Engine::Impl {
     bool paused = false;
     HWND notifyHwnd = nullptr;
     UINT notifyMsg = 0;
+    std::vector<std::wstring> pendingToggles;
 
     // --- guarded by tickMu (tick-local state; TickOnce may run on a foreign thread) ----
     std::mutex tickMu;
@@ -626,6 +986,61 @@ struct Engine::Impl {
     std::vector<std::wstring> sticky;
     std::map<DWORD, AppliedRec> applied;
     std::wstring lastProfileName;
+    DWORD lastPublishedGamePid = 0;
+    ULONGLONG lastPublishedGameCreationTime = 0;
+
+    // Extreme game mode state. These fields are watcher/tick state and are never read while
+    // `mu` is held; priority work is deliberately kept outside the status lock.
+    Core0HotState core0HotState;
+    std::vector<LpPerfSample> previousCore0Perf;
+    ULONGLONG lastCore0SampleMs = 0;
+    bool haveCore0Sample = false;
+    std::atomic<int> core0HotOverride{-1};
+    Core0DodgeRecord core0Dodge;
+    bool hasCore0Dodge = false;
+
+    bool gamePriorityActive = false;
+    PriorityChange gamePriority;
+    std::map<DWORD, PriorityChange> heavyPriority;
+    std::set<PriorityKey> heavyExamined;
+    std::set<PriorityKey> priorityRefusals;
+
+    PauseTimers pauseTimers;
+    std::map<std::wstring, ActivePause> activePauses;
+    // Lowercased profiles whose matched process or descendant owned the foreground in the
+    // current tick. Written and read only by the watcher while tickMu is held.
+    std::set<std::wstring> pauseProfilesInFront;
+    // Written only while tickMu is held. The watcher reads it atomically to decide whether the
+    // 15 ms null-foreground safety check is needed; an empty pause map has no polling cost.
+    std::atomic<int> activePauseCount{0};
+    std::atomic<int> nullForegroundEpisodeActive{0};
+    // Games a pause failed for. retryAtMs 0 refuses until the process is gone. Only a window that
+    // did not minimize in time is tried again, because a game that is loading answers late: three
+    // more times, 30 s apart, each of which can hold the watcher for about a second.
+    struct FailedPause {
+        int minimizeTries = 0;
+        ULONGLONG retryAtMs = 0;
+    };
+    std::map<std::pair<DWORD, ULONGLONG>, FailedPause> failedPauses;
+    bool PauseRefused(DWORD pid, ULONGLONG creationTime) const {
+        const auto it = failedPauses.find(std::make_pair(pid, creationTime));
+        return it != failedPauses.end() &&
+               (it->second.retryAtMs == 0 || GetTickCount64() < it->second.retryAtMs);
+    }
+    std::map<std::wstring, PauseTargetCache> pauseTargets;
+    std::wstring pauseNotice;
+    unsigned pauseNoticeSeq = 0;
+    std::pair<DWORD, ULONGLONG> pauseNoticeIdentity;
+    bool pauseNoticeIdentityValid = false;
+    NullForegroundEpisode nullForeground;
+    unsigned nullForegroundPreviousInput = 0;
+    ULONGLONG nullForegroundInputMs = 0;   // last poll that saw a switch input held or pressed
+#ifdef CD_TESTS
+    std::atomic<int> snapshotFailCount{0};
+    std::atomic<int> nullForegroundTestInput{-1};
+    std::atomic<int> nullForegroundTestForegroundPid{-1};
+#endif
+    bool snapshotFailureLogged = false;
 
     // RULE 1's memory: which profile is governing, and how long a challenger has held the
     // foreground. It lives HERE and not in ComputeDesired because that function has no
@@ -647,6 +1062,7 @@ struct Engine::Impl {
     // --- thread plumbing ---------------------------------------------------------------
     HANDLE stopEvent = nullptr;   // manual-reset
     HANDLE wakeEvent = nullptr;   // auto-reset; SetConfig/SetTopology/SetPaused ring it
+    HANDLE fastEvent = nullptr;   // auto-reset; foreground changes and tray toggles ring it
     std::thread worker;
 
     Impl() {
@@ -662,6 +1078,44 @@ struct Engine::Impl {
 
     int Tick();
     void WatcherLoop();
+    void FastPath();
+    void NullForegroundCheck();
+    unsigned NullForegroundInput() const;
+    DWORD NullForegroundPid() const;
+    void PublishPauseStatus(const Config& cfgCopy);
+    void BuildPauseStatus(EngineStatus& st, const Config& cfg) const;
+    void ResetCore0State(bool gameMaskHasCore0 = true);
+    bool GameMaskHasCore0ForLog(const Topology& topoCopy, const Config& cfgCopy) const;
+    bool GameMaskCanDodgeForLog(const Topology& topoCopy, const Config& cfgCopy) const;
+    void EndCore0Dodge(const wchar_t* why);
+    void SampleCore0(const Topology& topoCopy, const Config& cfgCopy,
+                     bool previousGoverned, ULONGLONG nowMs);
+    void PrepareCore0Dodge(Config& cfgCopy, const Topology& topoCopy,
+                           const ProcessSnapshot& fresh);
+    void ReconcileCore0Dodge(const Profile* matched, const ProcessSnapshot& fresh);
+    bool RestorePriority(const PriorityChange& change, DWORD changedClass,
+                         const wchar_t* action);
+    void RestoreGamePriorityForPause(DWORD pid, ULONGLONG creationTime);
+    void RestoreExtremePriorities();
+    void ApplyExtremePriorities(const ProcessSnapshot& fresh, const Config& cfgCopy,
+                                const std::map<DWORD, std::wstring>& desired,
+                                const std::set<DWORD>& extremeSwept,
+                                const Profile* matched,
+                                const std::vector<PauseCandidateProc>& gameCandidates,
+                                bool pausedCopy);
+    bool ExecutePause(const Profile& profile, const PauseTargetCache& target,
+                      const std::wstring& pausedBy, bool manual, const Config& cfg,
+                      ULONGLONG nowMs, const ProcessSnapshot* snap);
+    bool ExecuteResume(const std::wstring& profileKey, ResumeReason reason,
+                       bool manualHold, ResumeMode mode, ULONGLONG nowMs);
+    bool ExecuteResume(const std::wstring& profileKey, ResumeReason reason,
+                       bool manualHold, ResumeMode mode, ULONGLONG nowMs,
+                       bool restoreWindows);
+    void RaisePauseNotice(const std::wstring& text, DWORD pid, ULONGLONG creationTime);
+    void LogPauseAction(const std::wstring& profile, const std::wstring& exeName, DWORD pid,
+                        const wchar_t* reason, SuspendResult result, ULONGLONG elapsedMs);
+    bool RepauseNullForeground(const Config& cfgCopy, const std::wstring& keepKey,
+                               bool enginePaused, ULONGLONG nowMs, int& repaused, int& kept);
     // Returns the pids whose recovery record may now leave the journal: cleared, or gone.
     // A pid whose clear FAILED is not in the list and its record is KEPT - see Stop().
     std::vector<DWORD> ClearAllApplied();   // caller holds tickMu
@@ -705,6 +1159,696 @@ std::vector<DWORD> Engine::Impl::ClearAllApplied() {
         }
     }
     return done;
+}
+
+void Engine::Impl::RaisePauseNotice(const std::wstring& text, DWORD pid,
+                                    ULONGLONG creationTime) {
+    pauseNotice = text;
+    pauseNoticeIdentity = std::make_pair(pid, creationTime);
+    pauseNoticeIdentityValid = true;
+    ++pauseNoticeSeq;
+}
+
+void Engine::Impl::LogPauseAction(const std::wstring& profile,
+                                  const std::wstring& exeName,
+                                  DWORD pid,
+                                  const wchar_t* reason,
+                                  SuspendResult result,
+                                  ULONGLONG elapsedMs) {
+    LogLine(L"engine: pause action profile='%s' exe='%s' pid=%lu reason=%s result=%s ms=%llu",
+            profile.c_str(), exeName.c_str(), static_cast<unsigned long>(pid), reason,
+            SuspendResultName(result), elapsedMs);
+}
+
+void Engine::Impl::BuildPauseStatus(EngineStatus& st, const Config& cfg) const {
+    st.pausedGames.clear();
+    st.pausableGames.clear();
+
+    std::set<std::wstring> listedPaused;
+    for (size_t i = 0; i < cfg.profiles.size(); ++i) {
+        const Profile& profile = cfg.profiles[i];
+        const std::wstring key = ToLower(profile.name);
+        std::map<std::wstring, ActivePause>::const_iterator active = activePauses.find(key);
+        if (active != activePauses.end()) {
+            PausedGameInfo info;
+            info.profile = active->second.profile.name;
+            info.exeName = active->second.exeName;
+            info.pid = active->second.record.pid;
+            info.manual = active->second.manual;
+            info.pausedBy = active->second.pausedBy;
+            st.pausedGames.push_back(info);
+            listedPaused.insert(key);
+        }
+    }
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        if (listedPaused.count(it->first) != 0) continue;
+        PausedGameInfo info;
+        info.profile = it->second.profile.name;
+        info.exeName = it->second.exeName;
+        info.pid = it->second.record.pid;
+        info.manual = it->second.manual;
+        info.pausedBy = it->second.pausedBy;
+        st.pausedGames.push_back(info);
+    }
+
+    std::set<std::wstring> listedPausable;
+
+    for (size_t i = 0; i < cfg.profiles.size(); ++i) {
+        const Profile& profile = cfg.profiles[i];
+        const std::wstring key = ToLower(profile.name);
+        if (listedPausable.count(key) != 0) continue;
+        std::map<std::wstring, ActivePause>::const_iterator active = activePauses.find(key);
+        if (active != activePauses.end()) {
+            PausableGameInfo info;
+            info.profile = active->second.profile.name;
+            info.exeName = active->second.exeName;
+            info.pid = active->second.record.pid;
+            info.paused = true;
+            info.inFront = pauseProfilesInFront.count(key) != 0;
+            st.pausableGames.push_back(info);
+            listedPausable.insert(key);
+            continue;
+        }
+        if (!profile.enabled || !profile.pauseInBackground) continue;
+        std::map<std::wstring, PauseTargetCache>::const_iterator target = pauseTargets.find(key);
+        if (target == pauseTargets.end() || !target->second.live) continue;
+
+        PausableGameInfo info;
+        info.profile = profile.name;
+        info.exeName = profile.game;
+        if (target != pauseTargets.end() && !target->second.exeName.empty()) {
+            info.exeName = target->second.exeName;
+        }
+        if (target != pauseTargets.end() && target->second.hasTarget &&
+                   !PauseRefused(target->second.pid, target->second.creationTime)) {
+            info.pid = target->second.pid;
+        }
+        info.inFront = pauseProfilesInFront.count(key) != 0;
+        st.pausableGames.push_back(info);
+        listedPausable.insert(key);
+    }
+
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        if (listedPausable.count(it->first) != 0) continue;
+        PausableGameInfo info;
+        info.profile = it->second.profile.name;
+        info.exeName = it->second.exeName;
+        info.pid = it->second.record.pid;
+        info.paused = true;
+        info.inFront = pauseProfilesInFront.count(it->first) != 0;
+        st.pausableGames.push_back(info);
+    }
+
+    st.pauseNotice = pauseNotice;
+    st.pauseNoticeSeq = pauseNoticeSeq;
+    st.tooltip = BuildTooltip(st);
+}
+
+bool Engine::Impl::GameMaskHasCore0ForLog(const Topology& topoCopy,
+                                           const Config& cfgCopy) const {
+    if (lastProfileName.empty()) return true;
+    const Profile* matched = cfgCopy.FindProfile(lastProfileName);
+    if (matched == nullptr) return true;
+    const Mask* gameMask = cfgCopy.FindMask(matched->gameMask);
+    return gameMask != nullptr &&
+           StripCore0Ids(topoCopy, gameMask->ids).size() != gameMask->ids.size();
+}
+
+bool Engine::Impl::GameMaskCanDodgeForLog(const Topology& topoCopy,
+                                          const Config& cfgCopy) const {
+    if (lastProfileName.empty()) return true;
+    const Profile* matched = cfgCopy.FindProfile(lastProfileName);
+    if (matched == nullptr) return true;
+    const Mask* gameMask = cfgCopy.FindMask(matched->gameMask);
+    return gameMask != nullptr && ShouldDodgeCore0(topoCopy, gameMask->ids);
+}
+
+void Engine::Impl::EndCore0Dodge(const wchar_t* why) {
+    if (!hasCore0Dodge) return;
+    LogLine(L"engine: Core-0 dodge off for profile '%s' pid %lu (%s)",
+            core0Dodge.profile.c_str(), static_cast<unsigned long>(core0Dodge.pid), why);
+    hasCore0Dodge = false;
+    core0Dodge = Core0DodgeRecord();
+}
+
+void Engine::Impl::ResetCore0State(bool gameMaskHasCore0) {
+    const bool wasHot = core0HotState.hot;
+    core0HotState = Core0HotState();
+    previousCore0Perf.clear();
+    lastCore0SampleMs = 0;
+    haveCore0Sample = false;
+    if (wasHot) LogCore0StateChange(core0HotState, false, gameMaskHasCore0);
+}
+
+void Engine::Impl::SampleCore0(const Topology& topoCopy, const Config& cfgCopy,
+                               bool previousGoverned, ULONGLONG nowMs) {
+    if (!previousGoverned) {
+        ResetCore0State(true);
+        const int overrideValue = core0HotOverride.load(std::memory_order_relaxed);
+        if (overrideValue >= 0) {
+            core0HotState.hot = overrideValue != 0;
+            if (core0HotState.hot) {
+                LogCore0StateChange(core0HotState, false, true,
+                                    GameMaskCanDodgeForLog(topoCopy, cfgCopy));
+            }
+        }
+        return;
+    }
+
+    const int overrideValue = core0HotOverride.load(std::memory_order_relaxed);
+    if (overrideValue < 0) {
+        const bool due = !haveCore0Sample ||
+                         nowMs - lastCore0SampleMs >=
+                             static_cast<ULONGLONG>(kCore0SampleMs);
+        if (due) {
+            std::vector<LpPerfSample> current;
+            if (SampleLpPerf(current)) {
+                if (haveCore0Sample) {
+                    const double elapsedMs = static_cast<double>(nowMs - lastCore0SampleMs);
+                    const std::vector<LpLoad> loads =
+                        ComputeLpLoads(previousCore0Perf, current, elapsedMs);
+                    double isrDpcPct = 0.0;
+                    double irqPerSec = 0.0;
+                    Core0Load(loads, Core0Lps(topoCopy), &isrDpcPct, &irqPerSec);
+                    int dpcWarnThresholdPct = static_cast<int>(kCore0HotEnterPct);
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        dpcWarnThresholdPct = cfg.dpcWarnThresholdPct;
+                    }
+                    if (UpdateCore0Hot(core0HotState, isrDpcPct, irqPerSec,
+                                       static_cast<double>(dpcWarnThresholdPct))) {
+                         LogCore0StateChange(core0HotState, hasCore0Dodge,
+                                            GameMaskHasCore0ForLog(topoCopy, cfgCopy),
+                                            GameMaskCanDodgeForLog(topoCopy, cfgCopy));
+                    }
+                }
+                previousCore0Perf.swap(current);
+                haveCore0Sample = true;
+                lastCore0SampleMs = nowMs;
+            } else {
+                // A failed sample is not a usable interval. Drop it and wait for a fresh
+                // baseline instead of stretching a stale interval across repeated failures.
+                if (core0HotState.hot) {
+                    ResetCore0State(GameMaskHasCore0ForLog(topoCopy, cfgCopy));
+                } else {
+                    ResetCore0State();
+                }
+                lastCore0SampleMs = nowMs;
+            }
+        }
+    } else {
+        const bool wantedHot = overrideValue != 0;
+        if (core0HotState.hot != wantedHot) {
+            core0HotState.hot = wantedHot;
+            core0HotState.streak = 0;
+            LogCore0StateChange(core0HotState, hasCore0Dodge,
+                                GameMaskHasCore0ForLog(topoCopy, cfgCopy),
+                                GameMaskCanDodgeForLog(topoCopy, cfgCopy));
+        }
+    }
+}
+
+void Engine::Impl::PrepareCore0Dodge(Config& cfgCopy, const Topology& topoCopy,
+                                     const ProcessSnapshot& fresh) {
+    if (!hasCore0Dodge) {
+        const Profile* previousProfile = cfgCopy.FindProfile(lastProfileName);
+        const ProcInfo* previousGame = prevSnap.Find(lastPublishedGamePid);
+        const ProcInfo* liveGame = fresh.Find(lastPublishedGamePid);
+        if (previousProfile != nullptr && previousProfile->enabled &&
+            previousProfile->extremeMode && core0HotState.hot &&
+            lastPublishedGamePid != 0 && lastPublishedGameCreationTime != 0 &&
+            previousGame != nullptr &&
+            previousGame->creationTime == lastPublishedGameCreationTime &&
+            liveGame != nullptr && liveGame->creationTime == lastPublishedGameCreationTime) {
+            const Mask* gameMask = cfgCopy.FindMask(previousProfile->gameMask);
+            if (gameMask != nullptr &&
+                ShouldDodgeCore0(topoCopy, gameMask->ids)) {
+                core0Dodge.profile = previousProfile->name;
+                core0Dodge.pid = lastPublishedGamePid;
+                core0Dodge.creationTime = lastPublishedGameCreationTime;
+                hasCore0Dodge = true;
+                LogLine(L"engine: Core-0 dodge on for profile '%s' pid %lu: Core 0 is hot; "
+                        L"the game now runs on mask '%s'", previousProfile->name.c_str(),
+                        static_cast<unsigned long>(core0Dodge.pid),
+                        SkipCore0MaskName(previousProfile->gameMask).c_str());
+            }
+        }
+    }
+
+    if (!hasCore0Dodge) return;
+
+    Profile* profile = nullptr;
+    for (size_t i = 0; i < cfgCopy.profiles.size(); ++i) {
+        if (IEquals(cfgCopy.profiles[i].name, core0Dodge.profile)) {
+            profile = &cfgCopy.profiles[i];
+            break;
+        }
+    }
+    const ProcInfo* liveGame = fresh.Find(core0Dodge.pid);
+    if (profile == nullptr || !profile->enabled) {
+        EndCore0Dodge(L"profile changed");
+        return;
+    }
+    if (!profile->extremeMode) {
+        EndCore0Dodge(L"Extreme mode off");
+        return;
+    }
+    if (liveGame == nullptr || liveGame->creationTime != core0Dodge.creationTime) {
+        EndCore0Dodge(L"game exited");
+        return;
+    }
+
+    const Mask* gameMask = cfgCopy.FindMask(profile->gameMask);
+    if (gameMask == nullptr) {
+        EndCore0Dodge(L"mask missing");
+        return;
+    }
+
+    const std::wstring syntheticName = SkipCore0MaskName(profile->gameMask);
+    const std::vector<ULONG> stripped = StripCore0Ids(topoCopy, gameMask->ids);
+    if (cfgCopy.FindMask(syntheticName) == nullptr) {
+        Mask synthetic;
+        synthetic.name = syntheticName;
+        synthetic.ids = stripped;
+        synthetic.derived = true;
+        cfgCopy.masks.push_back(synthetic);
+    }
+    profile = nullptr;
+    for (size_t i = 0; i < cfgCopy.profiles.size(); ++i) {
+        if (IEquals(cfgCopy.profiles[i].name, core0Dodge.profile)) {
+            profile = &cfgCopy.profiles[i];
+            break;
+        }
+    }
+    if (profile != nullptr) profile->gameMask = syntheticName;
+}
+
+void Engine::Impl::ReconcileCore0Dodge(const Profile* matched,
+                                        const ProcessSnapshot& fresh) {
+    if (!hasCore0Dodge) return;
+    const ProcInfo* liveGame = fresh.Find(core0Dodge.pid);
+    if (matched == nullptr || !IEquals(matched->name, core0Dodge.profile)) {
+        EndCore0Dodge(L"profile changed");
+    } else if (!matched->extremeMode) {
+        EndCore0Dodge(L"Extreme mode off");
+    } else if (liveGame == nullptr || liveGame->creationTime != core0Dodge.creationTime) {
+        EndCore0Dodge(L"game exited");
+    }
+}
+
+bool Engine::Impl::RestorePriority(const PriorityChange& change, DWORD changedClass,
+                                   const wchar_t* action) {
+    HANDLE process = nullptr;
+    DWORD error = ERROR_SUCCESS;
+    if (!OpenPriorityProcess(change.pid, change.creationTime, process, error)) {
+        LogPriorityRefusalOnce(priorityRefusals, change.pid, change.creationTime, action, error);
+        return false;
+    }
+
+    const DWORD current = GetPriorityClass(process);
+    if (current == 0) {
+        error = GetLastError();
+        if (error == ERROR_SUCCESS) error = ERROR_INVALID_DATA;
+        CloseHandle(process);
+        LogPriorityRefusalOnce(priorityRefusals, change.pid, change.creationTime, action, error);
+        return false;
+    }
+    if (current == changedClass &&
+        SetPriorityClass(process, change.originalClass) == FALSE) {
+        error = GetLastError();
+        CloseHandle(process);
+        LogPriorityRefusalOnce(priorityRefusals, change.pid, change.creationTime, action, error);
+        return false;
+    }
+    CloseHandle(process);
+    return true;
+}
+
+void Engine::Impl::RestoreGamePriorityForPause(DWORD pid, ULONGLONG creationTime) {
+    if (!gamePriorityActive || gamePriority.pid != pid ||
+        gamePriority.creationTime != creationTime) return;
+    const PriorityChange change = gamePriority;
+    gamePriorityActive = false;
+    gamePriority = PriorityChange();
+    RestorePriority(change, HIGH_PRIORITY_CLASS, L"game restore");
+}
+
+void Engine::Impl::RestoreExtremePriorities() {
+    if (gamePriorityActive) {
+        const PriorityChange change = gamePriority;
+        gamePriorityActive = false;
+        gamePriority = PriorityChange();
+        RestorePriority(change, HIGH_PRIORITY_CLASS, L"game restore");
+    }
+
+    for (std::map<DWORD, PriorityChange>::iterator it = heavyPriority.begin();
+         it != heavyPriority.end();) {
+        const PriorityChange change = it->second;
+        RestorePriority(change, NORMAL_PRIORITY_CLASS, L"heavy restore");
+        heavyPriority.erase(it++);
+    }
+    heavyExamined.clear();
+}
+
+void Engine::Impl::ApplyExtremePriorities(
+    const ProcessSnapshot& fresh, const Config& cfgCopy,
+    const std::map<DWORD, std::wstring>& desired,
+    const std::set<DWORD>& extremeSwept, const Profile* matched,
+    const std::vector<PauseCandidateProc>& gameCandidates, bool pausedCopy) {
+    if (pausedCopy || matched == nullptr || !matched->extremeMode) {
+        RestoreExtremePriorities();
+        return;
+    }
+
+    DWORD gamePid = 0;
+    int selected = -1;
+    if (!gameCandidates.empty()) {
+        selected = SelectPrimaryGameProcess(gameCandidates);
+    }
+    if (selected >= 0) {
+        gamePid = gameCandidates[static_cast<size_t>(selected)].pid;
+    } else if (!LowestLiveGamePid(fresh, *matched, gamePid)) {
+        gamePid = 0;
+    }
+    const ProcInfo* game = fresh.Find(gamePid);
+    const PriorityKey gameKey = std::make_pair(gamePid, game == nullptr ? 0ull
+                                                                        : game->creationTime);
+
+    if (gamePriorityActive &&
+        (gamePriority.pid != gameKey.first || gamePriority.creationTime != gameKey.second)) {
+        const PriorityChange change = gamePriority;
+        gamePriorityActive = false;
+        gamePriority = PriorityChange();
+        RestorePriority(change, HIGH_PRIORITY_CLASS, L"game restore");
+    }
+    bool gameIsPaused = false;
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        if (it->second.record.pid == gameKey.first &&
+            it->second.record.creationTime == gameKey.second) {
+            gameIsPaused = true;
+            break;
+        }
+    }
+    if (gameIsPaused && gamePriorityActive) {
+        const PriorityChange change = gamePriority;
+        gamePriorityActive = false;
+        gamePriority = PriorityChange();
+        RestorePriority(change, HIGH_PRIORITY_CLASS, L"game restore");
+    }
+    if (!gameIsPaused && !gamePriorityActive && gameKey.first != 0 && gameKey.second != 0 &&
+        priorityRefusals.count(gameKey) == 0) {
+        HANDLE process = nullptr;
+        DWORD error = ERROR_SUCCESS;
+        if (!OpenPriorityProcess(gameKey.first, gameKey.second, process, error)) {
+            LogPriorityRefusalOnce(priorityRefusals, gameKey.first, gameKey.second,
+                                   L"game", error);
+        } else {
+            const DWORD current = GetPriorityClass(process);
+            if (current == 0) {
+                error = GetLastError();
+                if (error == ERROR_SUCCESS) error = ERROR_INVALID_DATA;
+                LogPriorityRefusalOnce(priorityRefusals, gameKey.first, gameKey.second,
+                                       L"game", error);
+            } else if (GamePriorityNeedsRaise(current)) {
+                if (SetPriorityClass(process, HIGH_PRIORITY_CLASS) != FALSE) {
+                    gamePriority.pid = gameKey.first;
+                    gamePriority.creationTime = gameKey.second;
+                    gamePriority.originalClass = current;
+                    gamePriorityActive = true;
+                } else {
+                    LogPriorityRefusalOnce(priorityRefusals, gameKey.first, gameKey.second,
+                                           L"game", GetLastError());
+                }
+            }
+            CloseHandle(process);
+        }
+    }
+
+    std::set<DWORD> gameSet;
+    const std::vector<std::wstring> gameSpecs = GameSpecs(*matched);
+    for (size_t s = 0; s < gameSpecs.size(); ++s) {
+        const std::vector<DWORD> roots = fresh.FindBySpec(gameSpecs[s]);
+        for (size_t r = 0; r < roots.size(); ++r) {
+            const std::vector<DWORD> descendants = fresh.Descendants(roots[r]);
+            gameSet.insert(descendants.begin(), descendants.end());
+        }
+    }
+
+    std::set<DWORD> pausedPids;
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        pausedPids.insert(it->second.record.pid);
+    }
+
+    std::set<PriorityKey> currentHeavy;
+    for (std::map<DWORD, std::wstring>::const_iterator it = desired.begin();
+         it != desired.end(); ++it) {
+        if (extremeSwept.find(it->first) != extremeSwept.end()) continue;
+        if (gameSet.find(it->first) != gameSet.end()) continue;
+        if (pausedPids.find(it->first) != pausedPids.end()) continue;
+        const ProcInfo* pi = fresh.Find(it->first);
+        if (pi == nullptr || cfgCopy.IsExcluded(pi->name)) continue;
+        currentHeavy.insert(std::make_pair(pi->pid, pi->creationTime));
+    }
+
+    for (std::map<DWORD, PriorityChange>::iterator it = heavyPriority.begin();
+         it != heavyPriority.end();) {
+        const PriorityKey key = std::make_pair(it->second.pid, it->second.creationTime);
+        if (currentHeavy.find(key) == currentHeavy.end()) {
+            const PriorityChange change = it->second;
+            RestorePriority(change, NORMAL_PRIORITY_CLASS, L"heavy restore");
+            heavyPriority.erase(it++);
+        } else {
+            ++it;
+        }
+    }
+    for (std::set<PriorityKey>::iterator it = heavyExamined.begin();
+         it != heavyExamined.end();) {
+        if (currentHeavy.find(*it) == currentHeavy.end()) {
+            heavyExamined.erase(it++);
+        } else {
+            ++it;
+        }
+    }
+
+    for (std::set<PriorityKey>::const_iterator it = currentHeavy.begin();
+         it != currentHeavy.end(); ++it) {
+        const DWORD pid = it->first;
+        const ULONGLONG creationTime = it->second;
+        std::map<DWORD, PriorityChange>::const_iterator capped = heavyPriority.find(pid);
+        if (capped != heavyPriority.end() && capped->second.creationTime == creationTime)
+            continue;
+        if (!heavyExamined.insert(*it).second) continue;
+        if (priorityRefusals.count(*it) != 0) continue;
+
+        HANDLE process = nullptr;
+        DWORD error = ERROR_SUCCESS;
+        if (!OpenPriorityProcess(pid, creationTime, process, error)) {
+            LogPriorityRefusalOnce(priorityRefusals, pid, creationTime, L"heavy", error);
+            continue;
+        }
+        const DWORD current = GetPriorityClass(process);
+        if (current == 0) {
+            error = GetLastError();
+            if (error == ERROR_SUCCESS) error = ERROR_INVALID_DATA;
+            LogPriorityRefusalOnce(priorityRefusals, pid, creationTime, L"heavy", error);
+        } else if (HeavyPriorityNeedsCap(current)) {
+            if (SetPriorityClass(process, NORMAL_PRIORITY_CLASS) != FALSE) {
+                PriorityChange change;
+                change.pid = pid;
+                change.creationTime = creationTime;
+                change.originalClass = current;
+                heavyPriority[pid] = change;
+            } else {
+                LogPriorityRefusalOnce(priorityRefusals, pid, creationTime, L"heavy",
+                                       GetLastError());
+            }
+        }
+        CloseHandle(process);
+    }
+}
+
+bool Engine::Impl::ExecutePause(const Profile& profile,
+                                const PauseTargetCache& target,
+                                const std::wstring& pausedBy,
+                                bool manual,
+                                const Config& cfg,
+                                ULONGLONG nowMs,
+                                const ProcessSnapshot* snap) {
+    if (!target.hasTarget) return false;
+    const std::wstring profileKey = ToLower(profile.name);
+    const std::pair<DWORD, ULONGLONG> targetIdentity(target.pid, target.creationTime);
+    bool alreadyPaused = activePauses.find(profileKey) != activePauses.end();
+    if (!alreadyPaused) {
+        for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+             it != activePauses.end(); ++it) {
+            if (it->second.record.pid == targetIdentity.first &&
+                it->second.record.creationTime == targetIdentity.second) {
+                alreadyPaused = true;
+                break;
+            }
+        }
+    }
+    if (alreadyPaused) {
+        LogLine(L"engine: pause skipped for profile '%s': already paused (pid %lu)",
+                profile.name.c_str(), static_cast<unsigned long>(target.pid));
+        return false;
+    }
+    const std::pair<DWORD, ULONGLONG> identity(target.pid, target.creationTime);
+    bool journalReadable = false;
+    const std::vector<SuspendRecord> journal = SuspendJournalRead(&journalReadable);
+    if (journalReadable && JournalHasIdentity(journal, targetIdentity.first, targetIdentity.second)) {
+        if (failedPauses.insert(std::make_pair(identity, FailedPause())).second) {
+            LogLine(L"engine: pause skipped for profile '%s': pid %lu is already in the "
+                    L"suspend journal", profile.name.c_str(),
+                    static_cast<unsigned long>(target.pid));
+        }
+        return false;
+    }
+    if (PauseRefused(identity.first, identity.second)) return false;
+
+    LARGE_INTEGER qpc0 = {}, qpc1 = {};
+    QueryPerformanceCounter(&qpc0);
+    SuspendOptions options;
+    options.minimize = profile.pauseMinimize;
+    options.lowerPriority = profile.pauseLowerPriority;
+    options.minimizeWaitMs = cfg.pauseMinimizeWaitMs;
+    options.cancelEvent = stopEvent;
+    // Every process of this game, matched live at each of the suspender's foreground checks: a
+    // window of another process of the game, or of its child, in front blocks the pause, also
+    // one started after the last tick (Council rounds 19 and 19b, 2026-12-10).
+    options.isGameProcess = GameProcessMatcher(profile);
+    if (snap != nullptr) {
+        const ProcInfo* found = snap->Find(target.pid);
+        if (found != nullptr &&
+            !PauseIdentityGone(target.pid, target.creationTime, true, found->creationTime)) {
+            options.foregroundOwners = snap->Descendants(target.pid);
+        }
+    }
+    // E2 is restored before the suspender opens its own handle, so the suspend journal captures
+    // the game's true class rather than a class this feature temporarily raised.
+    RestoreGamePriorityForPause(target.pid, target.creationTime);
+    const SuspendOutcome outcome = SuspendProcessSafe(target.pid, target.creationTime,
+                                                      target.exeName, profile.name, options);
+    QueryPerformanceCounter(&qpc1);
+    const ULONGLONG elapsed = static_cast<ULONGLONG>(
+        (static_cast<double>(qpc1.QuadPart - qpc0.QuadPart) / QpcTicksPerMicro()) / 1000.0);
+    LogPauseAction(profile.name, target.exeName, target.pid,
+                   manual ? L"Manual" : L"Automatic", outcome.result, elapsed);
+
+    if (outcome.result == SuspendResult::Ok) {
+        ActivePause active;
+        active.profile = profile;
+        active.exeName = target.exeName;
+        active.record = outcome.record;
+        active.windows = outcome.windows;
+        active.manual = manual;
+        active.pausedBy = pausedBy;
+        active.resumeFailedAtMs = 0;
+        activePauses[ToLower(profile.name)] = active;
+        activePauseCount.store(static_cast<int>(activePauses.size()), std::memory_order_release);
+        if (failedPauses.erase(identity) != 0 && pauseNoticeIdentityValid &&
+            pauseNoticeIdentity == identity) {
+            pauseNotice.clear();   // "Did not pause ..." is no longer true
+            pauseNoticeIdentityValid = false;
+        }
+        return true;
+    }
+
+    if (outcome.result == SuspendResult::Foreground ||
+        outcome.result == SuspendResult::Gone || outcome.result == SuspendResult::Aborted) {
+        return false;
+    }
+
+    const bool firstFailure = failedPauses.count(identity) == 0;
+    FailedPause& failed = failedPauses[identity];
+    failed.retryAtMs = outcome.result == SuspendResult::MinimizeFailed && ++failed.minimizeTries < 4
+                           ? GetTickCount64() + 30000ull : 0ull;
+    if (firstFailure || outcome.result != SuspendResult::MinimizeFailed) {
+        RaisePauseNotice(BuildPauseNotice(target.exeName, outcome.result, outcome.lastError),
+                         target.pid, target.creationTime);
+        return true;
+    }
+    (void)nowMs;
+    return false;
+}
+
+bool Engine::Impl::ExecuteResume(const std::wstring& profileKey,
+                                 ResumeReason reason,
+                                 bool manualHold,
+                                 ResumeMode mode,
+                                 ULONGLONG nowMs,
+                                 bool restoreWindows) {
+    std::map<std::wstring, ActivePause>::iterator it = activePauses.find(profileKey);
+    if (it == activePauses.end()) return false;
+    if (reason != ResumeReason::Shutdown && reason != ResumeReason::Manual &&
+        it->second.resumeFailedAtMs != 0 &&
+        nowMs - it->second.resumeFailedAtMs < 2000ull) return false;
+
+    const ActivePause active = it->second;
+    LARGE_INTEGER qpc0 = {}, qpc1 = {};
+    QueryPerformanceCounter(&qpc0);
+    const bool bypassIdentity = ResumeMayBypassIdentity(reason);
+    const ResumeOutcome outcome = ResumeProcessSafe(
+        active.record, active.windows, restoreWindows, mode,
+        bypassIdentity ? UnverifiedIdentity::Resume : UnverifiedIdentity::Keep);
+    QueryPerformanceCounter(&qpc1);
+    const ULONGLONG elapsed = static_cast<ULONGLONG>(
+        (static_cast<double>(qpc1.QuadPart - qpc0.QuadPart) / QpcTicksPerMicro()) / 1000.0);
+    LogPauseAction(active.profile.name, active.exeName, active.record.pid,
+                   ResumeReasonText(reason), outcome.result, elapsed);
+    if (outcome.identityUnverified) {
+        LogLine(L"engine: resume pid %lu reason=%s identity unverified",
+                static_cast<unsigned long>(active.record.pid), ResumeReasonText(reason));
+    }
+
+    const bool resumedButJournalStayed = outcome.result == SuspendResult::NtFailed &&
+                                         outcome.resumeCalls >= 1 &&
+                                         outcome.ntStatus == 0;
+    const bool drop = outcome.result == SuspendResult::Ok ||
+                      outcome.result == SuspendResult::Gone ||
+                      outcome.result == SuspendResult::IdentityMismatch ||
+                      resumedButJournalStayed;
+    if (drop) {
+        if (resumedButJournalStayed) {
+            LogLine(L"engine: resume of pid %lu succeeded but its suspend journal record "
+                    L"could not be removed; dropping the active pause and never resuming it "
+                    L"again",
+                    static_cast<unsigned long>(active.record.pid));
+        }
+        if (pauseNoticeIdentityValid &&
+            pauseNoticeIdentity == std::make_pair(active.record.pid, active.record.creationTime)) {
+            pauseNotice.clear();
+            pauseNoticeIdentityValid = false;
+        }
+        activePauses.erase(it);
+        activePauseCount.store(static_cast<int>(activePauses.size()), std::memory_order_release);
+        if (manualHold) pauseTimers.manualHold.insert(profileKey);
+        return true;
+    }
+
+    if (manualHold) pauseTimers.manualHold.insert(profileKey);
+    const bool firstFailure = active.resumeFailedAtMs == 0;
+    it = activePauses.find(profileKey);
+    if (it != activePauses.end()) it->second.resumeFailedAtMs = nowMs;
+    if (firstFailure) {
+        RaisePauseNotice(BuildResumeFailureNotice(active.exeName, outcome.result),
+                         active.record.pid, active.record.creationTime);
+        return true;
+    }
+    return false;
+}
+
+bool Engine::Impl::ExecuteResume(const std::wstring& profileKey,
+                                 ResumeReason reason,
+                                 bool manualHold,
+                                 ResumeMode mode,
+                                 ULONGLONG nowMs) {
+    return ExecuteResume(profileKey, reason, manualHold, mode, nowMs,
+                         ResumeRestoresWindow(reason));
 }
 
 int Engine::Impl::Tick() {
@@ -772,8 +1916,43 @@ int Engine::Impl::Tick() {
     }
 
     ProcessSnapshot fresh;
-    fresh.Take(havePrev ? &prevSnap : nullptr, pollMs, totalLp, autoPct);
+    bool snapshotOk = fresh.Take(havePrev ? &prevSnap : nullptr, pollMs, totalLp, autoPct);
+#ifdef CD_TESTS
+    if (ConsumeSnapshotFailureForTests(snapshotFailCount)) {
+        snapshotOk = false;
+        fresh = ProcessSnapshot();
+    }
+#endif
+    if (!snapshotOk) {
+        if (!snapshotFailureLogged) {
+            LogLine(L"engine: process snapshot failed; skipping this tick");
+            snapshotFailureLogged = true;
+        }
+        return 0;
+    }
+    snapshotFailureLogged = false;
 
+    const auto pauseIdentityIsGone = [&fresh](const std::pair<DWORD, ULONGLONG>& identity) {
+        const ProcInfo* live = fresh.Find(identity.first);
+        return PauseIdentityGone(identity.first, identity.second, live != nullptr,
+                                 live == nullptr ? 0 : live->creationTime);
+    };
+    for (auto it = failedPauses.begin(); it != failedPauses.end();) {
+        if (pauseIdentityIsGone(it->first)) {
+            it = failedPauses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (pauseNoticeIdentityValid && pauseIdentityIsGone(pauseNoticeIdentity)) {
+        pauseNotice.clear();
+        pauseNoticeIdentityValid = false;
+    }
+
+    const bool previousGoverned = !pausedCopy && !lastProfileName.empty();
+    SampleCore0(topoCopy, cfgCopy, previousGoverned, GetTickCount64());
+
+    const DWORD foregroundPid = GetForegroundPid();
     const Profile* matched = nullptr;
     std::map<DWORD, std::wstring> desired;
     std::set<DWORD> autoPinned;
@@ -794,10 +1973,36 @@ int Engine::Impl::Tick() {
         // subtree, and the pure function is told which pid is ours instead of calling Win32.
         // Until v0.5.4 a second impure half sat here, refreshing the All Games candidate list
         // on the watcher's own config copy; it went with the feature.
-        desired = ComputeDesired(fresh, cfgCopy, GetForegroundPid(), sticky, &matched,
+        PrepareCore0Dodge(cfgCopy, topoCopy, fresh);
+        desired = ComputeDesired(fresh, cfgCopy, foregroundPid, sticky, &matched,
                                  GetCurrentProcessId(), &autoPinned, &extremeSwept,
                                  &selection);
     }
+
+    ReconcileCore0Dodge(matched, fresh);
+    if (matched == nullptr) {
+        if (hasCore0Dodge) {
+            hasCore0Dodge = false;
+            core0Dodge = Core0DodgeRecord();
+        }
+        ResetCore0State();
+    }
+    std::set<DWORD> selfFamily;
+    const DWORD selfPid = GetCurrentProcessId();
+    selfFamily.insert(selfPid);
+    if (!IsReservedPid(selfPid) && fresh.Find(selfPid) != nullptr) {
+        const std::vector<DWORD> descendants = fresh.Descendants(selfPid);
+        selfFamily.insert(descendants.begin(), descendants.end());
+    }
+    std::vector<PauseCandidateProc> matchedCandidates;
+    const bool matchedCandidatesBuilt = !pausedCopy && matched != nullptr &&
+                                        matched->extremeMode;
+    if (matchedCandidatesBuilt) {
+        matchedCandidates = BuildPauseCandidates(fresh, cfgCopy, *matched, foregroundPid,
+                                                 selfFamily);
+    }
+    ApplyExtremePriorities(fresh, cfgCopy, desired, extremeSwept, matched, matchedCandidates,
+                           pausedCopy);
 
     // GAME DETECTION SIGNAL (operator request 9) is NOT implemented, on purpose.
     // Noticing "a live process looks like a game and no enabled profile covers it" is cheap
@@ -807,6 +2012,178 @@ int Engine::Impl::Tick() {
     // class this design refuses to introduce; it would be far worse than the feature being
     // late. It needs one field on EngineStatus (candidate pid + exe + display name), published
     // under the same mutex as the rest of the status, after which this is about ten lines.
+
+    // BACKGROUND GAME PAUSE. The snapshot and the foreground answer are shared by the CPU-set
+    // policy and this policy. Reading the foreground once is important: a taskbar click between
+    // two reads must not make one half decide "in front" while the other half decides "behind".
+    const ULONGLONG pauseNowMs = GetTickCount64();
+    std::vector<PauseGameView> livePauseViews;
+    std::vector<std::wstring> toggleRequests;
+    pauseProfilesInFront.clear();
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        toggleRequests.swap(pendingToggles);
+    }
+
+    for (size_t i = 0; i < cfgCopy.profiles.size(); ++i) {
+        const Profile& profile = cfgCopy.profiles[i];
+        if (!profile.enabled) continue;
+
+        const std::vector<DWORD> matchedPids = MatchedGamePids(fresh, profile);
+        if (matchedPids.empty()) {
+            // The game is not running: drop its cached target, or the tray keeps offering a
+            // Pause row for a game that has closed (Council round 19, 2026-12-10).
+            pauseTargets.erase(ToLower(profile.name));
+            continue;
+        }
+
+        PauseGameView view;
+        view.profile = profile.name;
+        view.pausesOthers = profile.pauseOthers;
+        view.ownsForeground = GameOwnsForeground(fresh, matchedPids, foregroundPid);
+
+        if (profile.pauseInBackground) {
+            const std::wstring key = ToLower(profile.name);
+            PauseTargetCache cache;
+            std::map<std::wstring, PauseTargetCache>::iterator old = pauseTargets.find(key);
+            if (old != pauseTargets.end()) cache = old->second;
+
+            std::vector<std::pair<DWORD, ULONGLONG>> identityKey;
+            for (size_t m = 0; m < matchedPids.size(); ++m) {
+                const ProcInfo* pi = fresh.Find(matchedPids[m]);
+                identityKey.push_back(std::make_pair(
+                    matchedPids[m], pi == nullptr ? 0ull : pi->creationTime));
+            }
+            std::sort(identityKey.begin(), identityKey.end());
+            const bool cacheExpired = old == pauseTargets.end() ||
+                                      cache.key != identityKey ||
+                                      cache.foregroundPid != foregroundPid ||
+                                      pauseNowMs - cache.computedAtMs >= 2000ull;
+            if (cacheExpired) {
+                cache = PauseTargetCache();
+                cache.key = identityKey;
+                cache.foregroundPid = foregroundPid;
+                cache.live = !identityKey.empty();
+
+                std::vector<PauseCandidateProc> candidates;
+                if (matchedCandidatesBuilt && matched != nullptr &&
+                    IEquals(profile.name, matched->name)) {
+                    candidates = matchedCandidates;
+                } else {
+                    candidates = BuildPauseCandidates(fresh, cfgCopy, profile, foregroundPid,
+                                                       selfFamily);
+                }
+                // view.ownsForeground also counts a foreground window owned by a CHILD of a
+                // matched process (a launcher whose game window is its child), which no
+                // candidate's isForeground sees. A game in front has no pause target, so its
+                // tray row stays greyed and a tray toggle waits (Council round 18i, 2026-12-10).
+                const int selected =
+                    view.ownsForeground ? -1 : SelectPrimaryPauseTarget(candidates);
+                if (selected >= 0) {
+                    const PauseCandidateProc& candidate =
+                        candidates[static_cast<size_t>(selected)];
+                    cache.pid = candidate.pid;
+                    cache.creationTime = candidate.creationTime;
+                    const ProcInfo* pi = fresh.Find(candidate.pid);
+                    cache.exeName = pi == nullptr ? std::wstring() : pi->name;
+                    cache.hasTarget = true;
+                }
+                cache.computedAtMs = pauseNowMs;
+            }
+            pauseTargets[key] = cache;
+            // Nothing is paused automatically during a null-foreground episode: the foreground
+            // answer above is the CACHED one while Windows reports none, so the automatic rule
+            // would see the previous game in front and suspend the one the user just chose.
+            view.pausable = cache.hasTarget &&
+                            !PauseRefused(cache.pid, cache.creationTime) &&
+                            !nullForeground.active;
+        } else {
+            view.pausable = false;
+        }
+        if (view.ownsForeground) pauseProfilesInFront.insert(ToLower(profile.name));
+        livePauseViews.push_back(view);
+    }
+
+    // Tray toggles are consumed before the pure decision function so a manual action wins over
+    // the automatic delay on the same tick. The actual Win32 operation remains on the watcher.
+    for (size_t i = 0; i < toggleRequests.size(); ++i) {
+        const std::wstring requested = toggleRequests[i];
+        const std::wstring key = ToLower(requested);
+        std::map<std::wstring, ActivePause>::iterator active = activePauses.find(key);
+        if (active != activePauses.end()) {
+            ExecuteResume(key, ResumeReason::Manual, true, ResumeMode::Force, pauseNowMs);
+            continue;
+        }
+
+        const Profile* profile = cfgCopy.FindProfile(requested);
+        if (profile == nullptr || !profile->enabled || !profile->pauseInBackground) {
+            LogLine(L"engine: ignored pause toggle for profile '%s': no enabled background-pause "
+                    L"profile", requested.c_str());
+            continue;
+        }
+        std::map<std::wstring, PauseTargetCache>::const_iterator target = pauseTargets.find(key);
+        if (target == pauseTargets.end() || !target->second.live) {
+            LogLine(L"engine: ignored pause toggle for profile '%s': game is not live",
+                    profile->name.c_str());
+            continue;
+        }
+        if (!target->second.hasTarget ||
+            PauseRefused(target->second.pid, target->second.creationTime)) {
+            LogLine(L"engine: ignored pause toggle for profile '%s': no safe pause target",
+                    profile->name.c_str());
+            continue;
+        }
+
+        std::wstring pausedBy;
+        for (size_t v = 0; v < livePauseViews.size(); ++v) {
+            if (livePauseViews[v].ownsForeground &&
+                !IEquals(livePauseViews[v].profile, profile->name)) {
+                pausedBy = livePauseViews[v].profile;
+                break;
+            }
+        }
+        pauseTimers.manualHold.erase(key);
+        ExecutePause(*profile, target->second, pausedBy, true, cfgCopy, pauseNowMs, &fresh);
+    }
+
+    std::vector<PausedGameView> pausedPauseViews;
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        PausedGameView view;
+        view.profile = it->second.profile.name;
+        view.pausedBy = it->second.pausedBy;
+        view.manual = it->second.manual;
+        const ProcInfo* live = fresh.Find(it->second.record.pid);
+        view.processAlive = !PauseIdentityGone(
+            it->second.record.pid, it->second.record.creationTime, live != nullptr,
+            live == nullptr ? 0 : live->creationTime);
+        const Profile* setting = cfgCopy.FindProfile(it->second.profile.name);
+        view.settingStillOn = setting != nullptr && setting->enabled && setting->pauseInBackground;
+        const Profile* pauser = it->second.pausedBy.empty()
+                                    ? nullptr
+                                    : cfgCopy.FindProfile(it->second.pausedBy);
+        view.pauserAllowsPause = it->second.manual || pauser == nullptr || pauser->pauseOthers;
+        view.resumeOnFgExit = setting == nullptr ? true : setting->resumeOnFgExit;
+        pausedPauseViews.push_back(view);
+    }
+
+    const std::vector<PauseAction> pauseActions = DecidePauseActions(
+        livePauseViews, pausedPauseViews, pausedCopy, pauseNowMs, cfgCopy.pauseDelayMs,
+        pauseTimers);
+    for (size_t i = 0; i < pauseActions.size(); ++i) {
+        const PauseAction& action = pauseActions[i];
+        const std::wstring key = ToLower(action.profile);
+        if (action.kind == PauseActionKind::Resume) {
+            ExecuteResume(key, action.reason, false, ResumeMode::Once, pauseNowMs);
+            continue;
+        }
+        const Profile* profile = cfgCopy.FindProfile(action.profile);
+        std::map<std::wstring, PauseTargetCache>::const_iterator target = pauseTargets.find(key);
+        if (profile != nullptr && target != pauseTargets.end() && target->second.hasTarget) {
+            ExecutePause(*profile, target->second, action.pausedBy, false, cfgCopy, pauseNowMs,
+                         &fresh);
+        }
+    }
 
     // --- diff: pids that left the desired set (including pids that exited) ---------------
     std::vector<DWORD> toClear;
@@ -1130,10 +2507,22 @@ int Engine::Impl::Tick() {
     st.paused = pausedCopy;
     st.active = (matched != nullptr);
     st.staleTopology = staleTopology;
+    st.core0Hot = core0HotState.hot;
+    st.core0IsrDpcPct = core0HotState.lastIsrDpcPct;
+    st.core0IrqPerSec = core0HotState.lastIrqPerSec;
+    st.core0Dodged = hasCore0Dodge && matched != nullptr &&
+                     IEquals(matched->name, core0Dodge.profile);
+    st.gamePriorityRaised = gamePriorityActive;
+    st.heavyPriorityCapped = static_cast<int>(heavyPriority.size());
     if (matched) {
         st.profileName = matched->name;
         st.gameMaskName = matched->gameMask;
         st.heavyMaskName = matched->heavyMask;
+        const Mask* gameMask = cfgCopy.FindMask(matched->gameMask);
+        st.gameMaskHasCore0 = gameMask != nullptr &&
+                              StripCore0Ids(topoCopy, gameMask->ids).size() != gameMask->ids.size();
+        st.gameMaskCanDodge = gameMask != nullptr &&
+                              ShouldDodgeCore0(topoCopy, gameMask->ids);
         // THE SAME MATCHER ComputeDesired USED, deliberately, and not a raw FindBySpec. This
         // one skips reserved pids and takes the LOWEST match, so the pid reported here is the
         // pid the masks were actually built around rather than a second opinion that can
@@ -1208,6 +2597,8 @@ int Engine::Impl::Tick() {
         st.governed.push_back(g);
     }
 
+    BuildPauseStatus(st, cfgCopy);
+
     LARGE_INTEGER qpc1;
     qpc1.QuadPart = 0;
     QueryPerformanceCounter(&qpc1);
@@ -1243,6 +2634,10 @@ int Engine::Impl::Tick() {
                 SelectReasonText(selection.reason));
     }
     lastProfileName = st.profileName;
+    lastPublishedGamePid = st.gamePid;
+    lastPublishedGameCreationTime = 0;
+    const ProcInfo* publishedGame = fresh.Find(st.gamePid);
+    if (publishedGame != nullptr) lastPublishedGameCreationTime = publishedGame->creationTime;
 
     bool changed = false;
     {
@@ -1260,6 +2655,409 @@ int Engine::Impl::Tick() {
     return st.lastTickMs;
 }
 
+void Engine::Impl::PublishPauseStatus(const Config& cfgCopy) {
+    HWND hwnd = nullptr;
+    UINT msg = 0;
+    EngineStatus st;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        hwnd = notifyHwnd;
+        msg = notifyMsg;
+        st = status;
+    }
+    BuildPauseStatus(st, cfgCopy);
+    st.tooltip = BuildTooltip(st);
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        changed = !StatusEquivalent(status, st);
+        status = st;
+    }
+    if (changed && hwnd != nullptr) PostMessage(hwnd, msg, 0, 0);
+}
+
+unsigned Engine::Impl::NullForegroundInput() const {
+#ifdef CD_TESTS
+    const int forced = nullForegroundTestInput.load(std::memory_order_relaxed);
+    if (forced >= 0) return static_cast<unsigned>(forced);
+#endif
+    unsigned input = 0;
+    if ((::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) input |= 1u << 0;
+    if ((::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) input |= 1u << 1;
+    if ((::GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0) input |= 1u << 2;
+    if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0) input |= 1u << 3;
+    if ((::GetAsyncKeyState(VK_TAB) & 0x8000) != 0) input |= 1u << 4;
+    if ((::GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) input |= 1u << 5;
+    if ((::GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) input |= 1u << 6;
+    return input;
+}
+
+DWORD Engine::Impl::NullForegroundPid() const {
+#ifdef CD_TESTS
+    const int forced = nullForegroundTestForegroundPid.load(std::memory_order_relaxed);
+    if (forced >= 0) return static_cast<DWORD>(forced);
+#endif
+    const HWND foreground = ::GetForegroundWindow();
+    if (foreground == nullptr) return 0;
+    DWORD foregroundPid = ResolveGhostWindowPid(foreground);
+    if (foregroundPid == 0) ::GetWindowThreadProcessId(foreground, &foregroundPid);
+    return foregroundPid;
+}
+
+bool Engine::Impl::RepauseNullForeground(const Config& cfgCopy,
+                                         const std::wstring& keepKey,
+                                         bool enginePaused,
+                                         ULONGLONG nowMs,
+                                         int& repaused,
+                                         int& kept) {
+    repaused = 0;
+    kept = 0;
+    bool changed = false;
+
+    const DWORD foregroundPid = NullForegroundPid();
+    ProcessSnapshot fresh;
+    bool snapshotOk = false;
+    if (foregroundPid != 0) {
+        int totalLp = GetTotalLogicalProcessors();
+        if (totalLp <= 0) totalLp = 1;
+        snapshotOk = fresh.Take(nullptr, 30, totalLp, 0);
+#ifdef CD_TESTS
+        if (ConsumeSnapshotFailureForTests(snapshotFailCount)) snapshotOk = false;
+#endif
+    }
+
+    if (foregroundPid != 0 && !snapshotOk) {
+        LogLine(L"engine: null-foreground re-pause skipped: process snapshot failed");
+        for (std::map<std::wstring, ActivePause>::const_iterator it =
+                 nullForeground.resumed.begin();
+             it != nullForeground.resumed.end(); ++it) {
+            ++kept;
+        }
+        return false;
+    }
+
+    const Profile* front = nullptr;
+    if (!keepKey.empty()) {
+        const std::map<std::wstring, ActivePause>::const_iterator frontEntry =
+            nullForeground.resumed.find(keepKey);
+        if (frontEntry != nullForeground.resumed.end())
+            front = cfgCopy.FindProfile(frontEntry->second.profile.name);
+    }
+
+    for (std::map<std::wstring, ActivePause>::const_iterator it =
+             nullForeground.resumed.begin();
+         it != nullForeground.resumed.end(); ++it) {
+        if (!keepKey.empty() && it->first == keepKey) {
+            ++kept;
+            continue;
+        }
+
+        const ActivePause& old = it->second;
+        const std::vector<DWORD> noDescendants;
+        bool ownsForeground = NullForegroundEntryOwnsForeground(
+            foregroundPid, old.record.pid, noDescendants);
+        if (!ownsForeground && snapshotOk) {
+            const ProcInfo* root = fresh.Find(old.record.pid);
+            if (root != nullptr && root->creationTime == old.record.creationTime) {
+                const std::vector<DWORD> descendants = fresh.Descendants(old.record.pid);
+                ownsForeground = NullForegroundEntryOwnsForeground(
+                    foregroundPid, old.record.pid, descendants);
+            }
+        }
+        if (ownsForeground) {
+            ++kept;
+            continue;
+        }
+        const Profile* setting = cfgCopy.FindProfile(old.profile.name);
+        const Profile* pauser = old.pausedBy.empty() ? nullptr : cfgCopy.FindProfile(old.pausedBy);
+        if (!ShouldRepauseNullForeground(enginePaused, setting, old.manual, pauser, front)) {
+            ++kept;
+            continue;
+        }
+
+        PauseTargetCache target;
+        target.pid = old.record.pid;
+        target.creationTime = old.record.creationTime;
+        target.exeName = old.exeName;
+        target.live = true;
+        target.hasTarget = true;
+        changed = ExecutePause(*setting, target, old.pausedBy, old.manual,
+                               cfgCopy, nowMs, snapshotOk ? &fresh : nullptr) || changed;
+        std::map<std::wstring, ActivePause>::const_iterator active =
+            activePauses.find(it->first);
+        if (active != activePauses.end() &&
+            active->second.record.pid == old.record.pid &&
+            active->second.record.creationTime == old.record.creationTime) {
+            ++repaused;
+        } else {
+            ++kept;
+        }
+    }
+    return changed;
+}
+
+void Engine::Impl::NullForegroundCheck() {
+    if (activePauseCount.load(std::memory_order_acquire) == 0 && !nullForeground.active) {
+        nullForeground.latched = false;
+        nullForeground.holding = false;
+        nullForeground.lastHoldingMs = 0;
+        return;
+    }
+
+    const unsigned input = NullForegroundInput();
+    const bool newPress = NullForegroundHasNewPress(nullForegroundPreviousInput, input);
+    nullForegroundPreviousInput = input;
+    if (nullForeground.latched && newPress) {
+        nullForeground.latched = false;
+        nullForeground.holding = false;
+        nullForeground.lastHoldingMs = 0;
+    }
+
+    const ULONGLONG nowMs = GetTickCount64();
+    if (input != 0) nullForegroundInputMs = nowMs;
+    const DWORD foregroundPid = NullForegroundPid();
+
+    if (foregroundPid != 0) {
+        if (nullForeground.latched) nullForeground.latched = false;
+        nullForeground.holding = false;
+        nullForeground.lastHoldingMs = 0;
+
+        if (!nullForeground.active) return;
+
+        int totalLp = GetTotalLogicalProcessors();
+        if (totalLp <= 0) totalLp = 1;
+        ProcessSnapshot fresh;
+        std::wstring targetKey;
+        for (std::map<std::wstring, ActivePause>::const_iterator it =
+                 nullForeground.resumed.begin();
+             it != nullForeground.resumed.end(); ++it) {
+            const ActivePause& old = it->second;
+            if (foregroundPid == old.record.pid) {
+                if (LiveProcessMatchesCreation(old.record.pid, old.record.creationTime)) {
+                    targetKey = it->first;
+                    break;
+                }
+                continue;
+            }
+        }
+        if (targetKey.empty() && fresh.Take(nullptr, 30, totalLp, 0)) {
+            for (std::map<std::wstring, ActivePause>::const_iterator it =
+                     nullForeground.resumed.begin();
+                 it != nullForeground.resumed.end(); ++it) {
+                const ActivePause& old = it->second;
+                const ProcInfo* root = fresh.Find(old.record.pid);
+                if (root == nullptr || root->creationTime != old.record.creationTime) continue;
+
+                const std::vector<DWORD> descendants = fresh.Descendants(old.record.pid);
+                const bool owns = NullForegroundEntryOwnsForeground(
+                    foregroundPid, old.record.pid, descendants);
+                if (owns) {
+                    targetKey = it->first;
+                    break;
+                }
+            }
+        }
+        if (!targetKey.empty()) {
+            Config cfgCopy;
+            bool pausedCopy = false;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                cfgCopy = cfg;
+                pausedCopy = paused;
+            }
+
+            int repaused = 0;
+            int kept = 0;
+            bool changed = RepauseNullForeground(cfgCopy, targetKey, pausedCopy,
+                                                 nowMs, repaused, kept);
+
+            std::wstring targetProfile = L"none";
+            const std::map<std::wstring, ActivePause>::const_iterator target =
+                nullForeground.resumed.find(targetKey);
+            if (target != nullForeground.resumed.end())
+                targetProfile = target->second.profile.name;
+            LogLine(L"engine: null-foreground episode resumed=%d target='%s' "
+                    L"re-paused=%d kept=%d elapsed_ms=%llu",
+                    static_cast<int>(nullForeground.resumed.size()), targetProfile.c_str(),
+                    repaused, kept, static_cast<unsigned long long>(nowMs -
+                                                              nullForeground.startedMs));
+            nullForeground.active = false;
+            nullForegroundEpisodeActive.store(0, std::memory_order_release);
+            nullForeground.resumed.clear();
+            nullForeground.holding = false;
+            nullForeground.lastHoldingMs = 0;
+            if (changed) PublishPauseStatus(cfgCopy);
+            return;
+        }
+    }
+
+    if (nullForeground.active) {
+        // A UAC prompt or the lock screen also reads as NULL: that one is nobody's switch.
+        if (foregroundPid == 0 && IsNormalInputDesktop()) {
+            nullForeground.deadlineMs = NullForegroundDeadline(nullForeground.startedMs, nowMs,
+                                                               nullForegroundInputMs);
+        }
+        if (nowMs < nullForeground.deadlineMs) return;
+
+        Config cfgCopy;
+        bool pausedCopy = false;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            cfgCopy = cfg;
+            pausedCopy = paused;
+        }
+        int repaused = 0;
+        int kept = 0;
+        const bool changed = RepauseNullForeground(cfgCopy, std::wstring(), pausedCopy,
+                                                   nowMs, repaused, kept);
+        LogLine(L"engine: null-foreground episode resumed=%d target='none' re-paused=%d "
+                L"kept=%d elapsed_ms=%llu front_pid=%lu input_age_ms=%llu",
+                static_cast<int>(nullForeground.resumed.size()), repaused, kept,
+                static_cast<unsigned long long>(nowMs - nullForeground.startedMs),
+                static_cast<unsigned long>(foregroundPid),
+                static_cast<unsigned long long>(nowMs - nullForegroundInputMs));
+        nullForeground.active = false;
+        nullForegroundEpisodeActive.store(0, std::memory_order_release);
+        nullForeground.resumed.clear();
+        nullForeground.holding = false;
+        nullForeground.lastHoldingMs = 0;
+        nullForeground.latched = true;
+        if (changed) PublishPauseStatus(cfgCopy);
+        return;
+    }
+
+    if (nullForeground.latched || !IsNormalInputDesktop()) {
+        nullForeground.holding = false;
+        nullForeground.lastHoldingMs = 0;
+        return;
+    }
+
+    if (!nullForeground.holding) {
+        nullForeground.holding = true;
+        nullForeground.lastHoldingMs = nowMs;
+        return;
+    }
+    if (nowMs - nullForeground.lastHoldingMs < 25ull) return;
+
+    nullForeground.active = true;
+    nullForegroundEpisodeActive.store(1, std::memory_order_release);
+    nullForeground.startedMs = nowMs;
+    nullForeground.deadlineMs = NullForegroundDeadline(nowMs, nowMs, nullForegroundInputMs);
+    nullForeground.holding = false;
+    nullForeground.lastHoldingMs = 0;
+
+    bool pausedAtStart = false;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        pausedAtStart = paused;
+    }
+    LogLine(L"engine: null-foreground episode started paused=%d",
+            pausedAtStart ? 1 : 0);
+
+    std::vector<std::wstring> pausedProfiles;
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        pausedProfiles.push_back(it->first);
+    }
+    for (size_t i = 0; i < pausedProfiles.size(); ++i) {
+        const std::wstring& key = pausedProfiles[i];
+        const std::map<std::wstring, ActivePause>::const_iterator old =
+            activePauses.find(key);
+        if (old == activePauses.end()) continue;
+        const ActivePause copy = old->second;
+        const bool changed = ExecuteResume(key, ResumeReason::Foreground, false,
+                                           ResumeMode::Once, nowMs, false);
+        if (activePauses.find(key) == activePauses.end()) {
+            nullForeground.resumed[key] = copy;
+        }
+        if (changed) {
+            Config cfgCopy;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                cfgCopy = cfg;
+            }
+            PublishPauseStatus(cfgCopy);
+        }
+    }
+}
+
+void Engine::Impl::FastPath() {
+    Config cfgCopy;
+    EngineStatus before;
+    std::vector<std::wstring> toggleRequests;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        cfgCopy = cfg;
+        before = status;
+        toggleRequests.swap(pendingToggles);
+    }
+
+    const ULONGLONG nowMs = GetTickCount64();
+    bool anythingChanged = false;
+    std::vector<std::wstring> deferred;
+    for (size_t i = 0; i < toggleRequests.size(); ++i) {
+        const std::wstring key = ToLower(toggleRequests[i]);
+        std::map<std::wstring, ActivePause>::iterator active = activePauses.find(key);
+        if (active != activePauses.end()) {
+            anythingChanged = ExecuteResume(key, ResumeReason::Manual, true,
+                                            ResumeMode::Force, nowMs) || anythingChanged;
+            continue;
+        }
+
+        const Profile* profile = cfgCopy.FindProfile(toggleRequests[i]);
+        if (profile == nullptr || !profile->enabled || !profile->pauseInBackground) {
+            LogLine(L"engine: ignored pause toggle for profile '%s': no enabled background-pause "
+                    L"profile", toggleRequests[i].c_str());
+            continue;
+        }
+        // The cache was filled by the last tick, which may have run while this game was in front
+        // (no target then). The fast path takes no process snapshot, so it cannot choose a target
+        // itself: the request goes back on the queue and the next tick, which chooses again under
+        // the foreground it reads, pauses the game or logs why not (C109).
+        std::map<std::wstring, PauseTargetCache>::const_iterator target = pauseTargets.find(key);
+        if (target == pauseTargets.end() || !target->second.live ||
+            !target->second.hasTarget) {
+            LogLine(L"engine: pause toggle for profile '%s' waits for the next tick: no cached "
+                    L"safe target", profile->name.c_str());
+            deferred.push_back(toggleRequests[i]);
+            continue;
+        }
+        pauseTimers.manualHold.erase(key);
+        std::wstring pausedBy;
+        if (before.active && !IEquals(before.profileName, profile->name)) {
+            pausedBy = before.profileName;
+        }
+        anythingChanged = ExecutePause(*profile, target->second, pausedBy, true, cfgCopy, nowMs,
+                                       nullptr) ||
+                          anythingChanged;
+    }
+    if (!deferred.empty()) {
+        // Ahead of anything queued since the swap above, so the requests keep their order.
+        std::lock_guard<std::mutex> lk(mu);
+        pendingToggles.insert(pendingToggles.begin(), deferred.begin(), deferred.end());
+    }
+
+    const DWORD foregroundPid = GetForegroundPid();
+    std::vector<std::pair<DWORD, ULONGLONG>> paused;
+    std::vector<std::wstring> pausedKeys;
+    for (std::map<std::wstring, ActivePause>::const_iterator it = activePauses.begin();
+         it != activePauses.end(); ++it) {
+        paused.push_back(std::make_pair(it->second.record.pid, it->second.record.creationTime));
+        pausedKeys.push_back(it->first);
+    }
+    const std::vector<size_t> foregroundResumes =
+        SelectForegroundResumes(paused, foregroundPid, ProcessDescent);
+    for (size_t i = 0; i < foregroundResumes.size(); ++i) {
+        anythingChanged = ExecuteResume(pausedKeys[foregroundResumes[i]],
+                                        ResumeReason::Foreground, false,
+                                        ResumeMode::Once, nowMs) || anythingChanged;
+    }
+
+    if (!anythingChanged) return;
+    PublishPauseStatus(cfgCopy);
+}
+
 void Engine::Impl::WatcherLoop() {
     for (;;) {
         {
@@ -1271,13 +3069,43 @@ void Engine::Impl::WatcherLoop() {
             std::lock_guard<std::mutex> lk(mu);
             p = PollMs();
         }
-        // The stop event doubles as the sleep, so Stop() is immediate instead of waiting out
-        // a full period. The wake event lets SetPaused / SetConfig take effect on the next
-        // instant rather than up to 2 s later, without the UI thread ever touching the
-        // applier itself.
-        HANDLE h[2] = { stopEvent, wakeEvent };
-        DWORD w = WaitForMultipleObjects(2, h, FALSE, static_cast<DWORD>(p));
-        if (w == WAIT_OBJECT_0) break;
+        // The stop event doubles as the sleep, so Stop() is immediate. A foreground change or
+        // tray toggle takes the fast path and waits only for the REST of this period; starting
+        // a fresh full period here would make the next normal tick late and corrupt the
+        // tick-counted CPU dwell/debounce.
+        const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(p);
+        for (;;) {
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG remaining = deadline > now ? deadline - now : 0ull;
+            const bool needNullForegroundCheck =
+                activePauseCount.load(std::memory_order_acquire) > 0 ||
+                nullForegroundEpisodeActive.load(std::memory_order_acquire) != 0 ||
+                nullForeground.latched;
+            ULONGLONG waitMs = remaining;
+            // 15 ms, not 30: the wait and GetTickCount64 both step in ~15.6 ms ticks, so a 30 ms
+            // cap sampled every ~31 ms and the click-to-resume latency read 70-86 ms against a
+            // 100 ms budget (Gate B S3, 2026-12-05). The 25 ms debounce is unchanged.
+            if (needNullForegroundCheck && waitMs > 15ull) waitMs = 15ull;
+            HANDLE h[3] = { stopEvent, wakeEvent, fastEvent };
+            const DWORD w = WaitForMultipleObjects(
+                3, h, FALSE, static_cast<DWORD>(waitMs > 0xFFFFFFFFull
+                                                    ? 0xFFFFFFFFull
+                                                    : waitMs));
+            if (w == WAIT_OBJECT_0) return;
+            if (w == WAIT_OBJECT_0 + 2) {
+                std::lock_guard<std::mutex> lk(tickMu);
+                FastPath();
+                continue;
+            }
+            if (w == WAIT_TIMEOUT && needNullForegroundCheck) {
+                std::lock_guard<std::mutex> lk(tickMu);
+                NullForegroundCheck();
+                if (GetTickCount64() < deadline) continue;
+            }
+            // wakeEvent means a configuration or engine-pause change: run a normal tick now.
+            // WAIT_TIMEOUT also starts the next cadence tick.
+            break;
+        }
     }
 }
 
@@ -1295,8 +3123,10 @@ Engine::~Engine() {
     // thread calls std::terminate.
     if (impl_->stopEvent) SetEvent(impl_->stopEvent);
     if (impl_->worker.joinable()) impl_->worker.join();
+    SetForegroundChangeEvent(nullptr);
     if (impl_->stopEvent) { CloseHandle(impl_->stopEvent); impl_->stopEvent = nullptr; }
     if (impl_->wakeEvent) { CloseHandle(impl_->wakeEvent); impl_->wakeEvent = nullptr; }
+    if (impl_->fastEvent) { CloseHandle(impl_->fastEvent); impl_->fastEvent = nullptr; }
 }
 
 void Engine::Start(HWND notifyHwnd, UINT notifyMsg) {
@@ -1310,12 +3140,51 @@ void Engine::Start(HWND notifyHwnd, UINT notifyMsg) {
 
     if (!impl_->stopEvent) impl_->stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!impl_->wakeEvent) impl_->wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!impl_->stopEvent || !impl_->wakeEvent) {
+    if (!impl_->fastEvent) impl_->fastEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!impl_->stopEvent || !impl_->wakeEvent || !impl_->fastEvent) {
         LogLine(L"engine: CreateEvent failed (err %lu); watcher not started",
                 static_cast<unsigned long>(GetLastError()));
         return;
     }
     ResetEvent(impl_->stopEvent);
+    SetForegroundChangeEvent(impl_->fastEvent);
+
+    bool journalReadable = false;
+    const std::vector<SuspendRecord> journal = SuspendJournalRead(&journalReadable);
+    if (journalReadable) {
+        std::lock_guard<std::mutex> tickLock(impl_->tickMu);
+        Config cfgCopy;
+        {
+            std::lock_guard<std::mutex> lk(impl_->mu);
+            cfgCopy = impl_->cfg;
+        }
+        for (size_t i = 0; i < journal.size(); ++i) {
+            const SuspendRecord& record = journal[i];
+            const std::wstring key = ToLower(record.profile);
+            if (impl_->activePauses.find(key) != impl_->activePauses.end()) {
+                LogLine(L"engine: skipped restored paused pid %lu (%s): profile already active",
+                        static_cast<unsigned long>(record.pid), record.exeName.c_str());
+                continue;
+            }
+            Impl::ActivePause active;
+            const Profile* configured = cfgCopy.FindProfile(record.profile);
+            if (configured != nullptr) {
+                active.profile = *configured;
+            } else {
+                active.profile.name = record.profile;
+            }
+            active.exeName = record.exeName;
+            active.record = record;
+            active.windows.clear();
+            active.manual = false;
+            active.pausedBy = L"previous run";
+            impl_->activePauses[key] = active;
+            LogLine(L"engine: restored paused pid %lu (%s) from the suspend journal",
+                    static_cast<unsigned long>(record.pid), record.exeName.c_str());
+        }
+        impl_->activePauseCount.store(static_cast<int>(impl_->activePauses.size()),
+                                      std::memory_order_release);
+    }
 
     Impl* p = impl_.get();
     impl_->worker = std::thread([p]() { p->WatcherLoop(); });
@@ -1327,11 +3196,40 @@ void Engine::Stop() {
     // join would race the watcher's own apply path.
     if (impl_->stopEvent) SetEvent(impl_->stopEvent);
     if (impl_->worker.joinable()) impl_->worker.join();
+    SetForegroundChangeEvent(nullptr);
 
     std::vector<DWORD> cleared;
     size_t stillApplied = 0;
     {
         std::lock_guard<std::mutex> lk(impl_->tickMu);
+        impl_->RestoreExtremePriorities();
+        const ULONGLONG nowMs = GetTickCount64();
+        std::vector<std::wstring> pausedProfiles;
+        for (std::map<std::wstring, Impl::ActivePause>::const_iterator it =
+                 impl_->activePauses.begin(); it != impl_->activePauses.end(); ++it) {
+            pausedProfiles.push_back(it->first);
+        }
+        for (size_t i = 0; i < pausedProfiles.size(); ++i) {
+            impl_->ExecuteResume(pausedProfiles[i], ResumeReason::Shutdown, false,
+                                 ResumeMode::Once, nowMs);
+        }
+        impl_->activePauses.clear();
+        impl_->activePauseCount.store(0, std::memory_order_release);
+        if (impl_->nullForeground.active) {
+            LogLine(L"engine: null-foreground episode abandoned at stop resumed=%d",
+                    static_cast<int>(impl_->nullForeground.resumed.size()));
+        }
+        impl_->nullForegroundEpisodeActive.store(0, std::memory_order_release);
+        impl_->pauseTimers = PauseTimers();
+        impl_->failedPauses.clear();
+        impl_->pauseTargets.clear();
+        impl_->pauseNotice.clear();
+        impl_->pauseNoticeSeq = 0;
+        impl_->pauseNoticeIdentity = std::make_pair(0ul, 0ull);
+        impl_->pauseNoticeIdentityValid = false;
+        impl_->nullForeground = Impl::NullForegroundEpisode();
+        impl_->nullForegroundPreviousInput = 0;
+        impl_->nullForegroundInputMs = 0;
         cleared = impl_->ClearAllApplied();
         // Read under the lock that guards it, like everything else in this block. The
         // watcher is joined by now, but a count sampled outside its own lock is a habit
@@ -1340,6 +3238,13 @@ void Engine::Stop() {
         impl_->sticky.clear();
         impl_->havePrev = false;
         impl_->lastProfileName.clear();
+        impl_->lastPublishedGamePid = 0;
+        impl_->lastPublishedGameCreationTime = 0;
+        impl_->ResetCore0State();
+        impl_->hasCore0Dodge = false;
+        impl_->core0Dodge = Core0DodgeRecord();
+        impl_->core0HotOverride.store(-1, std::memory_order_relaxed);
+        impl_->priorityRefusals.clear();
         impl_->staleTopology = false;
         // Rule 1's memory is session state like the rest of this block, and leaving it
         // behind would let a reused Engine object defend an incumbent from the last run.
@@ -1360,6 +3265,12 @@ void Engine::Stop() {
 
     if (impl_->stopEvent) { CloseHandle(impl_->stopEvent); impl_->stopEvent = nullptr; }
     if (impl_->wakeEvent) { CloseHandle(impl_->wakeEvent); impl_->wakeEvent = nullptr; }
+    if (impl_->fastEvent) { CloseHandle(impl_->fastEvent); impl_->fastEvent = nullptr; }
+
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->pendingToggles.clear();
+    }
 
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
@@ -1400,6 +3311,14 @@ void Engine::SetPaused(bool paused) {
     if (impl_->wakeEvent) SetEvent(impl_->wakeEvent);
 }
 
+void Engine::RequestPauseToggle(const std::wstring& profileName) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->pendingToggles.push_back(profileName);
+    }
+    if (impl_->fastEvent) SetEvent(impl_->fastEvent);
+}
+
 bool Engine::IsPaused() const {
     std::lock_guard<std::mutex> lk(impl_->mu);
     return impl_->paused;
@@ -1410,10 +3329,99 @@ EngineStatus Engine::GetStatus() const {
     return impl_->status;
 }
 
+EngineStatus Engine::GetTrayStatus() const {
+    EngineStatus status;
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        status = impl_->status;
+        if (std::none_of(status.pausableGames.begin(), status.pausableGames.end(),
+                         [](const PausableGameInfo& row) { return !row.paused && row.pid != 0; })) {
+            return status;
+        }
+        cfg = impl_->cfg;
+    }
+
+    // Refresh the menu outside the status lock. Only the watcher picks a pause target.
+    ProcessSnapshot processes;
+    const bool haveSnapshot = processes.Take(nullptr, 0, 0, 0);
+    const DWORD foregroundPid = GetForegroundPid();
+    for (PausableGameInfo& row : status.pausableGames) {
+        if (row.paused || row.pid == 0) continue;
+        const Profile* profile = cfg.FindProfile(row.profile);
+        if (!haveSnapshot || profile == nullptr || !profile->enabled || !profile->pauseInBackground) {
+            row.pid = 0;
+            continue;
+        }
+        const std::vector<DWORD> matchedPids = MatchedGamePids(processes, *profile);
+        row.inFront = GameOwnsForeground(processes, matchedPids, foregroundPid);
+        if (!std::binary_search(matchedPids.begin(), matchedPids.end(), row.pid)) row.pid = 0;
+    }
+    return status;
+}
+
 int Engine::TickOnce() {
     std::lock_guard<std::mutex> lk(impl_->tickMu);
     return impl_->Tick();
 }
+
+#ifdef CD_TESTS
+void Engine::SetCore0HotForTests(int hot) {
+    if (hot < 0) hot = -1;
+    impl_->core0HotOverride.store(hot == 0 ? 0 : hot == 1 ? 1 : -1,
+                                  std::memory_order_relaxed);
+}
+
+void Engine::SetSnapshotFailForTests(int count) {
+    if (count < 0) count = 0;
+    impl_->snapshotFailCount.store(count, std::memory_order_relaxed);
+}
+
+int Engine::SnapshotFailRemainingForTests() const {
+    return impl_->snapshotFailCount.load(std::memory_order_relaxed);
+}
+
+bool Engine::PauseAgainForTests(const std::wstring& profileName) {
+    std::lock_guard<std::mutex> tickLock(impl_->tickMu);
+    Config cfgCopy;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        cfgCopy = impl_->cfg;
+    }
+
+    const std::wstring key = ToLower(profileName);
+    const Profile* profile = cfgCopy.FindProfile(profileName);
+    if (profile == nullptr || !profile->enabled || !profile->pauseInBackground) return false;
+    const std::map<std::wstring, Impl::PauseTargetCache>::const_iterator target =
+        impl_->pauseTargets.find(key);
+    if (target == impl_->pauseTargets.end() || !target->second.live ||
+        !target->second.hasTarget ||
+        impl_->PauseRefused(target->second.pid, target->second.creationTime)) {
+        return false;
+    }
+    impl_->pauseTimers.manualHold.erase(key);
+    return impl_->ExecutePause(*profile, target->second, std::wstring(), true,
+                               cfgCopy, GetTickCount64(), nullptr);
+}
+
+void Engine::SetNullForegroundInputForTests(int mask) {
+    impl_->nullForegroundTestInput.store(mask, std::memory_order_relaxed);
+}
+
+void Engine::SetNullForegroundForegroundForTests(int pid) {
+    impl_->nullForegroundTestForegroundPid.store(pid, std::memory_order_relaxed);
+}
+
+bool Engine::NullForegroundLatchedForTests() const {
+    std::lock_guard<std::mutex> tickLock(impl_->tickMu);
+    return impl_->nullForeground.latched;
+}
+
+void Engine::FastPathOnceForTests() {
+    std::lock_guard<std::mutex> tickLock(impl_->tickMu);
+    impl_->FastPath();
+}
+#endif
 
 double Engine::LastTickMicros() const {
     std::lock_guard<std::mutex> lk(impl_->mu);

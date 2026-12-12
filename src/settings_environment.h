@@ -44,10 +44,13 @@ inline std::wstring FormatAmdVCacheEnvironmentStatus(AmdVCacheServiceState state
 // can act on, and printing it beside the service invited exactly the wrong conclusion - that
 // a still-Running driver meant stopping the service had failed. Stopping the SERVICE is the
 // whole lever, and it takes effect immediately.
+//
+// ONE LINE, NO LINE BREAK AND NO INDENT (review W2-S, 2026-12-06): the product name and the
+// word "service" read as one phrase, and "service" appears exactly once.
 inline std::wstring FormatAmdVCacheComponentsEnvironmentStatus(
     AmdVCacheServiceState serviceState) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer\r\n") +
-           L"  service (amd3dvcacheSvc): " + AmdVCacheComponentStateText(serviceState);
+    return std::wstring(L"AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): ") +
+           AmdVCacheComponentStateText(serviceState);
 }
 
 // Returned text is empty when there is nothing recorded (originalStart < 0), so the caller
@@ -85,6 +88,17 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
                         ServiceStartTypeText(configuredStart);
     if (AmdVCacheRestartRequired(state, configuredStart)) line += L" - restart required";
     return line;
+}
+
+// The Settings environment card's service line, exactly as shown: the product name, then the
+// component line above for the service. ONE line, and "service" appears once - the component
+// line supplies it, so the prefix must not repeat it. settings.cpp is not in the unit-test
+// build, which is why the composition lives here where a test can see it.
+inline std::wstring FormatAmdVCacheServiceEnvironmentLine(AmdVCacheServiceState state,
+                                                          int configuredStart) {
+    return std::wstring(L"AMD 3D V-Cache Performance Optimizer ") +
+           FormatAmdVCacheComponentEnvironmentLine(L"service", L"amd3dvcacheSvc", state,
+                                                   configuredStart);
 }
 
 inline std::wstring AmdVCacheRunningEffectText() {

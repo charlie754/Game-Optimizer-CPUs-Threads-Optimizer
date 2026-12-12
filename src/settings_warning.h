@@ -108,8 +108,8 @@ inline bool AutoPinControlsEnabled(bool extremeModeChecked) {
 // off - it is stored, untouched, and simply cannot add anything - and a greyed control whose
 // sentence still reports "Active - 3 apps moved" is two answers to one question.
 inline std::wstring AutoPinSupersededByExtremeText() {
-    return L"Extreme game mode already covers every background process, so this rule cannot "
-           L"add anything while it is on.";
+    return L"Extreme game mode already covers every background process, so auto-pin adds "
+           L"nothing.";
 }
 
 // ---- The two informative paragraphs, now behind an (i) icon ------------------------------
@@ -207,11 +207,11 @@ inline bool ShowAmdVCacheActiveWarning(bool agentRunningNow,
 // and it says would-not rather than will-be: it withholds a promise instead of making one.
 inline std::wstring AmdVCacheActiveWarningText() {
     return L"Warning - AMD 3D V-Cache is active. Game would not be fully optimized. "
-           L"Please turn it off in Setting";
+           L"Please turn it off in Settings";
 }
 
-// Pure. The Setting page's blocked-process sentence. (That page's TAB now reads
-// "Setting"; its identifiers are still PAGE_GENERAL / hGen* - see the TabBarAddItem
+// Pure. The Settings page's blocked-process sentence. (That page's TAB now reads
+// "Settings"; its identifiers are still PAGE_GENERAL / hGen* - see the TabBarAddItem
 // call in settings.cpp for why the two were deliberately not renamed together.)
 //
 // IT GROUPS BY EXECUTABLE AND IT CAPS, and both are forced by extreme game mode rather than
@@ -231,9 +231,9 @@ inline std::wstring AmdVCacheActiveWarningText() {
 inline std::wstring FormatBlockedProcessesLine(const std::vector<std::wstring>& names,
                                                size_t maxNamed) {
     if (names.empty()) {
-        return L"No processes are currently blocked. Game Optimizer runs unelevated on "
-               L"purpose; anything it cannot touch will be named here rather than skipped "
-               L"silently.";
+        return L"Nothing Game Optimizer tried to move was refused. It runs unelevated on "
+               L"purpose; a process it is not allowed to move will be named here rather than "
+               L"skipped silently.";
     }
 
     // Keyed on the lowercased basename, valued with the casing the engine reported, exactly

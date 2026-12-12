@@ -84,6 +84,25 @@ std::wstring GetText(HWND h) {
     return s;
 }
 
+// The intro EDIT's text margins. Set with EM_SETMARGINS and subtracted again when the intro is
+// measured, so the measurement wraps at the width the control really wraps at.
+const int kIntroMarginL = 4;
+const int kIntroMarginR = 10;
+
+void ApplyIntroMargins(HWND intro, int dpi) {
+    if (!intro) return;
+    SendMessageW(intro, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELPARAM(theme::Dp(kIntroMarginL, dpi), theme::Dp(kIntroMarginR, dpi)));
+}
+
+// The width the intro's text wraps at inside a control `controlW` wide: the vertical
+// scrollbar (WS_VSCROLL is part of the style) and both margins come off it.
+int IntroTextWidth(int controlW, int dpi) {
+    const int w = controlW - GetSystemMetricsForDpi(SM_CXVSCROLL, (UINT)dpi) -
+                  theme::Dp(kIntroMarginL, dpi) - theme::Dp(kIntroMarginR, dpi);
+    return w > 1 ? w : 1;
+}
+
 RECT CardInner(const RECT& card, int dpi) {
     const int p = theme::Dp(theme::metric::kCardPad, dpi);
     RECT r = card;
@@ -146,6 +165,21 @@ struct IrqState {
     RECT coreCard = { 0, 0, 0, 0 };
     RECT devCard = { 0, 0, 0, 0 };
 
+    // Written by IrqLayout. contentBottom is the lowest y a card may paint at: GAP above the
+    // footer row, so a window too short for its content clips the cards instead of running
+    // them under the buttons. naturalH is the client height that shows the intro at its full
+    // measured height with both lists at their minimum plus six rows - what the default size is
+    // grown to.
+    // verdictH is the verdict's last measured height, so a new sentence of the same height
+    // repaints the sentence and not the whole window.
+    // minClientH is the client height that shows every fixed part, the intro at its minimum
+    // and both lists at theirs - the floor WM_GETMINMAXINFO puts under the window (Council
+    // round 2, 2026-12-06). 0 until the first layout.
+    int contentBottom = 0;
+    int naturalH = 0;
+    int minClientH = 0;
+    int verdictH = -1;
+
     // Owned, created lazily, deleted in WM_NCDESTROY. The two row brushes are CACHED rather
     // than made per row: WM_DRAWITEM runs once per logical processor per capture tick, and a
     // CreateSolidBrush/DeleteObject pair in that path is GDI churn for no gain.
@@ -188,7 +222,9 @@ std::wstring GroupSentence(const IrqState* st) {
 // reads as a page that measured quiet.
 std::wstring VerdictSentence(const IrqState* st) {
     if (!st->counterError.empty()) return st->counterError;
-    if (st->cores.empty()) return IrqNotStartedText();
+    // Until the game's group has a figure, the capture has nothing to say about it yet - not
+    // "nothing returned enough samples", which is the END-of-capture verdict below.
+    if (IrqStillCollecting(st->capturing, st->cores)) return IrqNotStartedText();
 
     const int inGroup = IrqHottestInGroupIndex(st->cores);
     if (inGroup >= 0) {
@@ -246,6 +282,16 @@ std::wstring TargetColumn(const IrqDevice& d) {
     if (d.keyReadFailed) return IrqUnreadableColumnText();
     if (d.targetSetDecoded) return FormatCpuList(d.targetSetMask);
     return IrqNotRecordedText();
+}
+
+// The same column as drawn in a row `columnW` pixels wide: a set whose list does not fit is
+// shown as its processor count (IrqTargetColumnText decides). The clipboard report keeps
+// TargetColumn, and the detail line under the list keeps the full set.
+std::wstring TargetColumnFitted(HDC dc, const IrqDevice& d, int columnW, int dpi) {
+    if (d.keyReadFailed || !d.targetSetDecoded) return TargetColumn(d);
+    const std::wstring full = FormatCpuList(d.targetSetMask);
+    const SIZE sz = theme::MeasureText(dc, full, theme::Font::MonoSmall, dpi);
+    return IrqTargetColumnText(d.targetSetMask, (int)sz.cx, columnW);
 }
 
 std::wstring LimitColumn(const IrqDevice& d) {
@@ -363,6 +409,31 @@ bool CopyToClipboard(HWND owner, const std::wstring& text) {
 // Layout
 // ---------------------------------------------------------------------------
 
+// The height of the column-header line painted above each list.
+int ColHdrH(int dpi) { return theme::Dp(18, dpi); }
+
+// The width every card's content is laid out at. One function, so the layout and the
+// verdict's re-measure in RefreshVerdict wrap at the same width.
+int IrqInnerW(const IrqState* st, HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const int d = st->dpi;
+    const int PAD = theme::Dp(theme::metric::kCardPad, d);
+    int cardW = (rc.right - rc.left) - 2 * PAD;
+    if (cardW < theme::Dp(320, d)) cardW = theme::Dp(320, d);
+    const int innerW = cardW - 2 * PAD;
+    return innerW < 1 ? 1 : innerW;
+}
+
+// Moves a child, cutting it off at `limit`. A child that would start below the limit gets no
+// height at all, so on a window too short for its content nothing lands over the footer.
+void PlaceAbove(HWND h, int x, int y, int w, int height, int limit) {
+    if (!h) return;
+    if (y + height > limit) height = limit - y;
+    if (height < 0) height = 0;
+    MoveWindow(h, x, y, w, height, TRUE);
+}
+
 void IrqLayout(IrqState* st, HWND hwnd) {
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -376,16 +447,18 @@ void IrqLayout(IrqState* st, HWND hwnd) {
     const int BH   = theme::Dp(theme::metric::kButtonH, d);
     const int BW   = theme::Dp(theme::metric::kButtonW, d);
     const int headH = theme::Dp(20, d);
+    const int colHdrH = ColHdrH(d);
 
     int cardW = cw - 2 * PAD;
     if (cardW < theme::Dp(320, d)) cardW = theme::Dp(320, d);
-    int innerW = cardW - 2 * PAD;
-    if (innerW < 1) innerW = 1;
+    const int innerW = IrqInnerW(st, hwnd);
 
     HDC dc = GetDC(hwnd);
 
+    // Measured at the width the EDIT really wraps at: the control is innerW wide, and its
+    // scrollbar and both EM_SETMARGINS margins come off that.
     const int introH =
-        MeasureWrapped(st->hIntro, dc, GetText(st->hIntro), innerW - theme::Dp(8, d), d,
+        MeasureWrapped(st->hIntro, dc, GetText(st->hIntro), IntroTextWidth(innerW, d), d,
                        theme::Font::UiBody, DT_EDITCONTROL);
     const bool hasBanner = st->hBanner && GetWindowTextLengthW(st->hBanner) > 0;
     const int bannerH = hasBanner
@@ -403,37 +476,75 @@ void IrqLayout(IrqState* st, HWND hwnd) {
     const int devDetailH = MeasureWrapped(st->hDevDetail, dc, GetText(st->hDevDetail), innerW,
                                           d, theme::Font::UiSmall, 0);
     if (dc) ReleaseDC(hwnd, dc);
+    st->verdictH = verdictH;
 
-    const int introCardH = 2 * PAD + introH + (hasBanner ? GAPT + bannerH : 0);
-    const int coreFixed = 2 * PAD + headH + GAPT + groupH + GAPT + verdictH + GAPT + reproH +
-                          GAPT;
-    const int devFixed = 2 * PAD + headH + GAPT + devHdrH + GAPT + GAPT + devDetailH;
+    // Each list has its column-header line directly above it, so the header's height is part
+    // of the card's fixed height and never comes out of the list's minimum.
+    const int introCardFixed = 2 * PAD + (hasBanner ? GAPT + bannerH : 0);
+    const int coreFixed = 2 * PAD + headH + GAPT + groupH + GAPT + verdictH + GAPT + colHdrH +
+                          GAPT + reproH;
+    const int devFixed = 2 * PAD + headH + GAPT + devHdrH + GAPT + colHdrH + GAPT + devDetailH;
 
-    // THE TWO LISTS ARE THE ELASTIC PARTS. Everything above is measured text that must not be
-    // clipped, so the height left over after the measured content is what the lists share -
-    // never the other way round.
+    // THE FOOTER IS PLACED FIRST and keeps its place at the bottom; the last card ends at
+    // least GAP above it. Everything else is fitted into what is left.
+    const int fy = ch - PAD - BH;
+    const int limit = fy - GAP;
+    st->contentBottom = limit;
+
+    // THE TWO LISTS AND THE INTRO ARE THE ELASTIC PARTS. Everything else is measured text that
+    // must not be clipped, so the height left over after it is what they share - never the
+    // other way round. The order they give up height in is IrqSplitHeights' (irq_policy.h,
+    // test W15); anything still below the limit is clipped there rather than drawn over the
+    // footer. The intro keeps about three lines at least (Dp(56); Dp(72) until Council round 1,
+    // then Dp(48) until visual gate round 6c), so a short screen keeps rows of both lists
+    // rather than more intro text.
+    // Dp(56), not Dp(48): [M] at 48 px the dark scroll bar beside a clipped intro drew neither
+    // arrows nor thumb (c6v-irq-minimum.png, visual gate round 6c, 2026-12-07) - two arrows
+    // and the smallest thumb need about 51 px at 96 DPI.
     const int minCoreList = theme::Dp(96, d);
     const int minDevList  = theme::Dp(80, d);
-    int spare = ch - PAD - introCardH - GAP - coreFixed - GAP - devFixed - GAP - BH - PAD;
-    int coreListH = minCoreList;
-    int devListH = minDevList;
-    if (spare > minCoreList + minDevList) {
-        // Two thirds to the processors, one third to the devices: the processor list has one
-        // row per logical processor and is the one that overflows first.
-        coreListH = (spare * 2) / 3;
-        devListH = spare - coreListH;
-    }
+    const int minIntro    = (std::min)(introH, theme::Dp(56, d));
+    // Every height that is neither a list nor the intro text, footer row included.
+    const int rigid = PAD + introCardFixed + GAP + coreFixed + GAP + devFixed + GAP + BH + PAD;
+    // THE WINDOW OPENS WITH ROOM FOR SIX MORE LIST ROWS than the two minimums - about four
+    // processors and two devices by IrqSplitHeights' two-thirds rule - because three rows of
+    // each read as a cramped table under the intro (visual gate round 6c). On a screen too
+    // short for it the work-area cap in OpenIrqWindow wins, and the intro gives way (below).
+    LRESULT itemH = st->hCores ? SendMessageW(st->hCores, LB_GETITEMHEIGHT, 0, 0) : 0;
+    if (itemH == LB_ERR || itemH <= 0) itemH = theme::Dp(26, d);
+    const int roomyLists = minCoreList + minDevList + 6 * static_cast<int>(itemH);
+    st->naturalH = rigid + introH + roomyLists;
+    st->minClientH = rigid + minIntro + minCoreList + minDevList;
+
+    // THE INTRO'S TAIL GIVES WAY BEFORE THOSE SIX ROWS DO. When the window is shorter than
+    // naturalH - on a 1080-line screen the work-area cap makes it so - the intro is offered
+    // only what is left after the lists' six extra rows, never less than minIntro; it scrolls,
+    // so no text is lost. Without this the intro kept its full four paragraphs and the PCI list
+    // sat at its three-row minimum (visual gate round 7, 2026-12-07). IrqSplitHeights still
+    // decides everything below that point, so W15's order holds once the window is shorter.
+    int introOffered = introH;
+    if (ch - rigid - introOffered < roomyLists)
+        introOffered = (std::max)(minIntro, ch - rigid - roomyLists);
+
+    const IrqHeights split =
+        IrqSplitHeights(ch - rigid, introOffered, minIntro, minCoreList, minDevList);
+    const int introShown = split.intro;
+    const int coreListH = split.coreList;
+    const int devListH = split.devList;
 
     int y = PAD;
-    SetRect(&st->introCard, PAD, y, PAD + cardW, y + introCardH);
+    SetRect(&st->introCard, PAD, y, PAD + cardW, y + introCardFixed + introShown);
     {
         RECT in = CardInner(st->introCard, d);
         int iy = in.top;
-        MoveWindow(st->hIntro, in.left, iy, innerW, introH, TRUE);
-        iy += introH;
+        PlaceAbove(st->hIntro, in.left, iy, innerW, introShown, limit);
+        // A bar only when the intro is clipped: beside text that fits, a disabled bar is
+        // arrows with no thumb (visual gate round 6c).
+        theme::FitEditScrollbar(st->hIntro);
+        iy += introShown;
         if (hasBanner) {
             iy += GAPT;
-            MoveWindow(st->hBanner, in.left, iy, innerW, bannerH, TRUE);
+            PlaceAbove(st->hBanner, in.left, iy, innerW, bannerH, limit);
         }
         // Hidden rather than left at a stale position with no text: an empty static still
         // erases its rectangle, which would punch a hole in the card.
@@ -445,13 +556,14 @@ void IrqLayout(IrqState* st, HWND hwnd) {
     {
         RECT in = CardInner(st->coreCard, d);
         int iy = in.top + headH + GAPT;
-        MoveWindow(st->hGroup, in.left, iy, innerW, groupH, TRUE);
+        PlaceAbove(st->hGroup, in.left, iy, innerW, groupH, limit);
         iy += groupH + GAPT;
-        MoveWindow(st->hVerdict, in.left, iy, innerW, verdictH, TRUE);
+        PlaceAbove(st->hVerdict, in.left, iy, innerW, verdictH, limit);
         iy += verdictH + GAPT;
-        MoveWindow(st->hCores, in.left, iy, innerW, coreListH, TRUE);
+        iy += colHdrH;   // the column headers, painted by PaintIrq directly above the list
+        PlaceAbove(st->hCores, in.left, iy, innerW, coreListH, limit);
         iy += coreListH + GAPT;
-        MoveWindow(st->hRepro, in.left, iy, innerW, reproH, TRUE);
+        PlaceAbove(st->hRepro, in.left, iy, innerW, reproH, limit);
     }
     y = st->coreCard.bottom + GAP;
 
@@ -459,14 +571,14 @@ void IrqLayout(IrqState* st, HWND hwnd) {
     {
         RECT in = CardInner(st->devCard, d);
         int iy = in.top + headH + GAPT;
-        MoveWindow(st->hDevHdr, in.left, iy, innerW, devHdrH, TRUE);
+        PlaceAbove(st->hDevHdr, in.left, iy, innerW, devHdrH, limit);
         iy += devHdrH + GAPT;
-        MoveWindow(st->hDevices, in.left, iy, innerW, devListH, TRUE);
+        iy += colHdrH;
+        PlaceAbove(st->hDevices, in.left, iy, innerW, devListH, limit);
         iy += devListH + GAPT;
-        MoveWindow(st->hDevDetail, in.left, iy, innerW, devDetailH, TRUE);
+        PlaceAbove(st->hDevDetail, in.left, iy, innerW, devDetailH, limit);
     }
 
-    const int fy = ch - PAD - BH;
     int fx = cw - PAD - BW;
     MoveWindow(st->hClose, fx, fy, BW, BH, TRUE);
     const int wideBw = theme::Dp(150, d);
@@ -492,33 +604,6 @@ void PaintHeading(HDC dc, const RECT& row, int dpi, COLORREF dot, const std::wst
         theme::DrawText(dc, r, label, theme::Font::UiStrong, dpi, pal.textPrimary, kLineFmt);
 }
 
-void PaintIrq(IrqState* st, HDC dc) {
-    const theme::Palette& pal = theme::P();
-    const int d = st->dpi;
-    const int headH = theme::Dp(20, d);
-
-    if (!IsRectEmpty(&st->introCard)) theme::DrawCard(dc, st->introCard, d);
-
-    if (!IsRectEmpty(&st->coreCard)) {
-        theme::DrawCard(dc, st->coreCard, d);
-        RECT head = CardInner(st->coreCard, d);
-        head.bottom = head.top + headH;
-        // The dot is the warning, and it is warn ONLY for the case this page exists for: a
-        // loaded processor inside the group the game was put on. Everything else is neutral.
-        const bool hot = IrqHotCoreIsInGameGroup(st->cores);
-        const COLORREF dot = !st->counterError.empty() ? pal.danger
-                                                       : (hot ? pal.warn : pal.good);
-        PaintHeading(dc, head, d, dot, L"Interrupt and DPC time, per processor");
-    }
-
-    if (!IsRectEmpty(&st->devCard)) {
-        theme::DrawCard(dc, st->devCard, d);
-        RECT head = CardInner(st->devCard, d);
-        head.bottom = head.top + headH;
-        PaintHeading(dc, head, d, pal.textDim, L"PCI devices");
-    }
-}
-
 // One text run inside a row, clipped to its own column so a long device name cannot push the
 // numbers off the right-hand side.
 void DrawRun(HDC dc, RECT row, int x, int w, const std::wstring& s, theme::Font f, int dpi,
@@ -530,6 +615,147 @@ void DrawRun(HDC dc, RECT row, int x, int w, const std::wstring& s, theme::Font 
     if (r.right > row.right) r.right = row.right;
     if (r.left >= r.right) return;
     theme::DrawText(dc, r, s, f, dpi, col, kLineFmt);
+}
+
+// The columns of one list, in the coordinates of `row`: x[i] is column i's left edge and w[i]
+// its width (0 when there is no room). ONE HELPER PER LIST, used by both the rows and the
+// header line PaintIrq draws above the list, so the headers and the figures cannot drift.
+struct IrqColumns {
+    enum { kMax = 5 };
+    int count = 0;
+    int x[kMax] = { 0, 0, 0, 0, 0 };
+    int w[kMax] = { 0, 0, 0, 0, 0 };
+};
+
+// Every column but the last gives up a gutter at its right edge, so text cut to its column
+// ends in its ellipsis a gutter short of the next column's text. Without it "Message li..." ran
+// straight into "Policy" at the minimum width (visual gate round 6c, 2026-12-07). The last
+// column ends at the row's own padding instead.
+void ApplyColumnGutters(IrqColumns& c, int dpi) {
+    const int gutter = theme::Dp(8, dpi);
+    for (int i = 0; i + 1 < c.count; ++i) c.w[i] = c.w[i] > gutter ? c.w[i] - gutter : 0;
+}
+
+// Processor, Interrupt, DPC, DPC range, Group. Four fixed widths; the group label takes the
+// rest of the row.
+IrqColumns CoreColumns(const RECT& row, int dpi) {
+    IrqColumns c;
+    const int pad = theme::Dp(6, dpi);
+    const int w = row.right - row.left - 2 * pad;
+    if (w <= 0) return c;
+    const int fixed[4] = { theme::Dp(84, dpi), theme::Dp(110, dpi), theme::Dp(110, dpi),
+                           theme::Dp(170, dpi) };
+    int x = row.left + pad;
+    for (int i = 0; i < 4; ++i) {
+        c.x[i] = x;
+        c.w[i] = fixed[i];
+        x += fixed[i];
+    }
+    const int used = x - (row.left + pad);
+    c.x[4] = x;
+    c.w[4] = w > used ? w - used : 0;
+    c.count = 5;
+    ApplyColumnGutters(c, dpi);
+    return c;
+}
+
+// Device, Message limit, Policy, Windows target. Shares of the row, the target taking what
+// the rounding left. The limit column is 14%, not 10%: at the window's minimum width 10% was
+// narrower than its own header (visual gate round 6c); the policy column, whose widest value
+// is "Windows chooses", gave up the difference.
+IrqColumns DeviceColumns(const RECT& row, int dpi) {
+    IrqColumns c;
+    const int pad = theme::Dp(6, dpi);
+    const int w = row.right - row.left - 2 * pad;
+    if (w <= 0) return c;
+    const int cName = (w * 34) / 100;
+    const int cLimit = (w * 14) / 100;
+    const int cPolicy = (w * 24) / 100;
+    const int widths[4] = { cName, cLimit, cPolicy, w - cName - cLimit - cPolicy };
+    int x = row.left + pad;
+    for (int i = 0; i < 4; ++i) {
+        c.x[i] = x;
+        c.w[i] = widths[i];
+        x += widths[i];
+    }
+    c.count = 4;
+    ApplyColumnGutters(c, dpi);
+    return c;
+}
+
+// The strip directly above a list where its column headers go. Left and right are the list's
+// CLIENT area mapped into this window, because that is exactly how wide every owner-drawn row
+// is - narrower by the scrollbar when one shows - so the header columns line up with the rows.
+bool ColumnHeaderRow(HWND parent, HWND list, int dpi, RECT& out) {
+    if (!list) return false;
+    RECT rc;
+    if (!GetClientRect(list, &rc)) return false;
+    MapWindowPoints(list, parent, reinterpret_cast<POINT*>(&rc), 2);
+    out.left = rc.left;
+    out.right = rc.right;
+    out.bottom = rc.top;
+    out.top = rc.top - ColHdrH(dpi);
+    return out.right > out.left;
+}
+
+void PaintColumnHeaders(HDC dc, const RECT& hdr, const IrqColumns& c,
+                        const wchar_t* const* labels, int dpi) {
+    const theme::Palette& pal = theme::P();
+    for (int i = 0; i < c.count; ++i)
+        DrawRun(dc, hdr, c.x[i], c.w[i], labels[i], theme::Font::UiSmall, dpi, pal.textDim);
+}
+
+void PaintIrq(IrqState* st, HWND hwnd, HDC dc) {
+    const theme::Palette& pal = theme::P();
+    const int d = st->dpi;
+    const int headH = theme::Dp(20, d);
+
+    // NOTHING THIS WINDOW PAINTS GOES BELOW contentBottom. On a window too short for its
+    // content the cards are cut off there, GAP above the footer, instead of running behind
+    // the buttons. The clip lives only as long as this paint DC.
+    {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        IntersectClipRect(dc, rc.left, rc.top, rc.right, st->contentBottom);
+    }
+
+    if (!IsRectEmpty(&st->introCard)) theme::DrawCard(dc, st->introCard, d);
+
+    if (!IsRectEmpty(&st->coreCard)) {
+        theme::DrawCard(dc, st->coreCard, d);
+        RECT head = CardInner(st->coreCard, d);
+        head.bottom = head.top + headH;
+        // The dot is the warning, and it is warn ONLY for the case this page exists for: a
+        // loaded processor inside the group the game was put on. Everything else is neutral.
+        // Neutral while the capture has no figure for the group yet: green there read as "all
+        // clear" beside "Measuring 2 of 7..." (visual gate round 6c, 2026-12-07).
+        const bool hot = IrqHotCoreIsInGameGroup(st->cores);
+        const COLORREF dot = !st->counterError.empty() ? pal.danger
+                             : hot ? pal.warn
+                             : IrqStillCollecting(st->capturing, st->cores) ? pal.textDim
+                             : pal.good;
+        PaintHeading(dc, head, d, dot, L"Interrupt and DPC time, per processor");
+        // Column headers only over a list that has rows: a refused machine shows none.
+        RECT hdr;
+        if (!st->allLps.empty() && ColumnHeaderRow(hwnd, st->hCores, d, hdr)) {
+            static const wchar_t* const kCoreLabels[] = { L"Processor", L"Interrupt", L"DPC",
+                                                          L"DPC range", L"Group" };
+            PaintColumnHeaders(dc, hdr, CoreColumns(hdr, d), kCoreLabels, d);
+        }
+    }
+
+    if (!IsRectEmpty(&st->devCard)) {
+        theme::DrawCard(dc, st->devCard, d);
+        RECT head = CardInner(st->devCard, d);
+        head.bottom = head.top + headH;
+        PaintHeading(dc, head, d, pal.textDim, L"PCI devices");
+        RECT hdr;
+        if (!st->devices.empty() && ColumnHeaderRow(hwnd, st->hDevices, d, hdr)) {
+            static const wchar_t* const kDeviceLabels[] = { L"Device", L"Message limit",
+                                                            L"Policy", L"Windows target" };
+            PaintColumnHeaders(dc, hdr, DeviceColumns(hdr, d), kDeviceLabels, d);
+        }
+    }
 }
 
 void DrawCoreRow(IrqState* st, const DRAWITEMSTRUCT* di) {
@@ -550,44 +776,42 @@ void DrawCoreRow(IrqState* st, const DRAWITEMSTRUCT* di) {
     HBRUSH bg = RowBrush(st, inGroup);
     if (bg) FillRect(di->hDC, &row, bg);
 
-    const int pad = theme::Dp(6, d);
-    const int w = row.right - row.left - 2 * pad;
-    if (w <= 0) return;
-    const int x0 = row.left + pad;
-    const int cName = theme::Dp(84, d);
-    const int cIsr  = theme::Dp(110, d);
-    const int cDpc  = theme::Dp(110, d);
-    const int cRange = theme::Dp(170, d);
+    // The same columns the header line above the list is painted with.
+    const IrqColumns col = CoreColumns(row, d);
+    if (col.count == 0) return;
 
     const bool measured = c && IrqCoreIsMeasured(*c);
     const bool hot = c && IrqCoreIsHot(*c);
     const COLORREF valueCol = hot ? (inGroup ? pal.warn : pal.textPrimary) : pal.textSecondary;
-    const int used = cName + cIsr + cDpc + cRange;
 
-    DrawRun(di->hDC, row, x0, cName, L"CPU " + std::to_wstring(lp), theme::Font::MonoSmall, d,
-            pal.textPrimary);
+    DrawRun(di->hDC, row, col.x[0], col.w[0], L"CPU " + std::to_wstring(lp),
+            theme::Font::MonoSmall, d, pal.textPrimary);
     if (!measured) {
         // NEVER 0.00% FOR A COUNTER THAT WAS NOT READ. This row is the whole reason the
         // sample count is carried around rather than a mean alone. It still carries the group
         // label: not measured and not in the group are different facts about a processor.
-        DrawRun(di->hDC, row, x0 + cName, cIsr + cDpc + cRange, L"not measured",
+        // While the capture runs the figure is still on its way, and says so.
+        DrawRun(di->hDC, row, col.x[1], col.w[1] + col.w[2] + col.w[3],
+                st->capturing ? IrqCollectingCellText() : L"not measured",
                 theme::Font::UiSmall, d, pal.textDim);
-        if (inGroup && w > used) {
-            DrawRun(di->hDC, row, x0 + used, w - used, L"in the game's group",
+        if (inGroup && col.w[4] > 0) {
+            DrawRun(di->hDC, row, col.x[4], col.w[4], L"in the game's group",
                     theme::Font::UiSmall, d, pal.textSecondary);
         }
         return;
     }
-    DrawRun(di->hDC, row, x0 + cName, cIsr, L"ISR " + IrqFormatPct(c->meanIsrPct) + L"%",
+    DrawRun(di->hDC, row, col.x[1], col.w[1], L"ISR " + IrqFormatPct(c->meanIsrPct) + L"%",
             theme::Font::MonoSmall, d, valueCol);
-    DrawRun(di->hDC, row, x0 + cName + cIsr, cDpc,
-            L"DPC " + IrqFormatPct(c->meanDpcPct) + L"%", theme::Font::MonoSmall, d, valueCol);
-    DrawRun(di->hDC, row, x0 + cName + cIsr + cDpc, cRange,
-            IrqFormatPct(c->minDpcPct) + L"-" + IrqFormatPct(c->maxDpcPct) + L"% / " +
-                std::to_wstring(c->samples) + L"n",
+    DrawRun(di->hDC, row, col.x[2], col.w[2], L"DPC " + IrqFormatPct(c->meanDpcPct) + L"%",
+            theme::Font::MonoSmall, d, valueCol);
+    // The range only. The per-row sample count read as "/ 4n" mid-capture beside a footer
+    // that promises an average of 7; the button caption now counts the capture, and the
+    // clipboard report still carries each processor's own count.
+    DrawRun(di->hDC, row, col.x[3], col.w[3],
+            IrqFormatPct(c->minDpcPct) + L"-" + IrqFormatPct(c->maxDpcPct) + L"%",
             theme::Font::MonoSmall, d, pal.textDim);
-    if (inGroup && w > used) {
-        DrawRun(di->hDC, row, x0 + used, w - used, L"in the game's group",
+    if (inGroup && col.w[4] > 0) {
+        DrawRun(di->hDC, row, col.x[4], col.w[4], L"in the game's group",
                 theme::Font::UiSmall, d, pal.textSecondary);
     }
 }
@@ -604,26 +828,22 @@ void DrawDeviceRow(IrqState* st, const DRAWITEMSTRUCT* di) {
     HBRUSH bg = RowBrush(st, sel);
     if (bg) FillRect(di->hDC, &row, bg);
 
-    const int pad = theme::Dp(6, d);
-    const int w = row.right - row.left - 2 * pad;
-    if (w <= 0) return;
-    const int x0 = row.left + pad;
-    const int cName = (w * 34) / 100;
-    const int cLimit = (w * 10) / 100;
-    const int cPolicy = (w * 28) / 100;
-    const int cTarget = w - cName - cLimit - cPolicy;
+    // The same columns the header line above the list is painted with.
+    const IrqColumns col = DeviceColumns(row, d);
+    if (col.count == 0) return;
 
     const IrqPolicyReadout r = dev.Readout();
     const bool disagree = IrqClassifyAgreement(r) == IrqAgreement::Disagree;
 
-    DrawRun(di->hDC, row, x0, cName,
+    DrawRun(di->hDC, row, col.x[0], col.w[0],
             dev.friendlyName.empty() ? dev.instanceId : dev.friendlyName,
             theme::Font::UiSmall, d, pal.textPrimary);
-    DrawRun(di->hDC, row, x0 + cName, cLimit, LimitColumn(dev), theme::Font::MonoSmall, d,
+    DrawRun(di->hDC, row, col.x[1], col.w[1], LimitColumn(dev), theme::Font::MonoSmall, d,
             pal.textSecondary);
-    DrawRun(di->hDC, row, x0 + cName + cLimit, cPolicy, PolicyColumn(dev),
-            theme::Font::MonoSmall, d, pal.textSecondary);
-    DrawRun(di->hDC, row, x0 + cName + cLimit + cPolicy, cTarget, TargetColumn(dev),
+    DrawRun(di->hDC, row, col.x[2], col.w[2], PolicyColumn(dev), theme::Font::MonoSmall, d,
+            pal.textSecondary);
+    // A set too long for the column is shown as its count, not cut to "23...".
+    DrawRun(di->hDC, row, col.x[3], col.w[3], TargetColumnFitted(di->hDC, dev, col.w[3], d),
             theme::Font::MonoSmall, d, disagree ? pal.warn : pal.textSecondary);
 }
 
@@ -631,17 +851,71 @@ void DrawDeviceRow(IrqState* st, const DRAWITEMSTRUCT* di) {
 // Capture
 // ---------------------------------------------------------------------------
 
+// After a re-layout the moved children keep their old pixels until something repaints them,
+// and a capture taken in between shows a subtitle twice. RDW_ALLCHILDREN pushes the
+// invalidation into every child and RDW_UPDATENOW paints it now - the same call settings.cpp
+// makes in RedrawSettings for the same reason.
+void RelayoutAndRepaint(IrqState* st, HWND hwnd) {
+    IrqLayout(st, hwnd);
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+// The Measure-again caption follows the capture: "Measuring N of 7..." while one runs (the
+// button is disabled then, and the caption says why), "Measure again" once it ends or fails.
+// Set only when it changed, so the button is not repainted every second for nothing.
+void SyncAgainButton(IrqState* st) {
+    if (!st->hAgain) return;
+    const int n = st->sampler ? IrqSamplerSampleCount(st->sampler) : 0;
+    const std::wstring text = IrqMeasureButtonText(st->capturing, n);
+    if (GetText(st->hAgain) != text) SetWindowTextW(st->hAgain, text.c_str());
+}
+
+// Runs on every capture state change, so it also carries the button caption.
 void RefreshVerdict(IrqState* st, HWND hwnd) {
     const std::wstring before = GetText(st->hVerdict);
     const std::wstring after = VerdictSentence(st);
     SetWindowTextW(st->hVerdict, after.c_str());
     if (st->hCores) InvalidateRect(st->hCores, nullptr, TRUE);
-    // Only re-lay-out when the sentence really changed: the wrap point moves with it and a
-    // layout pass every second would fight the user's scrollbar.
-    if (before != after) {
-        IrqLayout(st, hwnd);
-        InvalidateRect(hwnd, nullptr, TRUE);
+    SyncAgainButton(st);
+    if (before == after) return;
+
+    // RE-LAID-OUT ONLY WHEN THE SENTENCE'S MEASURED HEIGHT CHANGED. Its figures change every
+    // second during a capture, but a new sentence of the same height moves nothing: the
+    // static repaints its own text, and the heading dot - the parent's, and able to change
+    // colour with the sentence - is repainted on its own. A whole-window layout every second
+    // was what left stale pixels on screen between the move and the repaint.
+    int h = st->verdictH;
+    HDC dc = GetDC(hwnd);
+    if (dc) {
+        h = MeasureWrapped(st->hVerdict, dc, after, IrqInnerW(st, hwnd), st->dpi,
+                           theme::Font::UiBody, 0);
+        ReleaseDC(hwnd, dc);
     }
+    if (h != st->verdictH) {
+        RelayoutAndRepaint(st, hwnd);
+        return;
+    }
+    if (!IsRectEmpty(&st->coreCard)) {
+        RECT head = CardInner(st->coreCard, st->dpi);
+        head.bottom = head.top + theme::Dp(20, st->dpi);
+        // No erase: PaintIrq refills the card under the heading, so nothing flashes.
+        InvalidateRect(hwnd, &head, FALSE);
+    }
+}
+
+// THE ONE PLACE THE CAPTURE FLAG CHANGES, so the two buttons that depend on it cannot drift.
+// While a capture runs, Measure again is held back (its caption says why) and so is Copy: a
+// report copied two samples in carried the collecting sentence and no figures (visual gate
+// round 6c, 2026-12-07). A button that had the keyboard focus when it was disabled would leave
+// the focus on a dead control, so the focus moves to Close first.
+void SetCapturing(IrqState* st, bool capturing) {
+    st->capturing = capturing;
+    const HWND focus = GetFocus();
+    if (capturing && st->hClose && (focus == st->hAgain || focus == st->hCopy))
+        SetFocus(st->hClose);
+    if (st->hAgain) EnableWindow(st->hAgain, capturing ? FALSE : TRUE);
+    if (st->hCopy) EnableWindow(st->hCopy, capturing ? FALSE : TRUE);
 }
 
 void StartCapture(IrqState* st, HWND hwnd) {
@@ -659,13 +933,14 @@ void StartCapture(IrqState* st, HWND hwnd) {
         st->counterError = err.empty() ? IrqRefusalReason(IrqRefusal::CountersUnavailable) : err;
         if (st->hBanner) SetWindowTextW(st->hBanner,
                                         IrqRefusalReason(IrqRefusal::CountersUnavailable));
-        st->capturing = false;
-        if (st->hAgain) EnableWindow(st->hAgain, TRUE);
+        SetCapturing(st, false);
         RefreshVerdict(st, hwnd);
+        // The banner just gained text, and RefreshVerdict re-lays-out only for a verdict of a
+        // new height - so the banner's own appearance is laid out here.
+        RelayoutAndRepaint(st, hwnd);
         return;
     }
-    st->capturing = true;
-    if (st->hAgain) EnableWindow(st->hAgain, FALSE);
+    SetCapturing(st, true);
     // The priming collection happens now rather than on the first tick, so the first tick a
     // second from now already produces a usable sample.
     IrqSamplerCollect(st->sampler);
@@ -679,9 +954,8 @@ void OnSampleTick(IrqState* st, HWND hwnd) {
         const std::wstring status = IrqSamplerStatus(st->sampler);
         if (!status.empty()) {
             st->counterError = status;
-            st->capturing = false;
             KillTimer(hwnd, kSampleTimer);
-            if (st->hAgain) EnableWindow(st->hAgain, TRUE);
+            SetCapturing(st, false);
             RefreshVerdict(st, hwnd);
             return;
         }
@@ -692,9 +966,8 @@ void OnSampleTick(IrqState* st, HWND hwnd) {
         // THE CAPTURE IS A FIXED LENGTH, and that is what lets the sentence say "over 7
         // samples" and mean it. A meter that averaged forever would keep quoting a figure
         // from a load that had already stopped.
-        st->capturing = false;
         KillTimer(hwnd, kSampleTimer);
-        if (st->hAgain) EnableWindow(st->hAgain, TRUE);
+        SetCapturing(st, false);
     }
     RefreshVerdict(st, hwnd);
 }
@@ -708,8 +981,7 @@ void OnDeviceSelectionChanged(IrqState* st, HWND hwnd) {
     const std::wstring before = GetText(st->hDevDetail);
     if (before == text) return;
     SetWindowTextW(st->hDevDetail, text.c_str());
-    IrqLayout(st, hwnd);
-    InvalidateRect(hwnd, nullptr, TRUE);
+    RelayoutAndRepaint(st, hwnd);
 }
 
 // ---------------------------------------------------------------------------
@@ -753,8 +1025,8 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                   WS_TABSTOP,
                               IDC_IRQ_DEVICES);
             st->hDevDetail = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
-            st->hAgain = Mk(hwnd, L"BUTTON", L"Measure again", BS_OWNERDRAW | WS_TABSTOP,
-                            IDC_IRQ_AGAIN);
+            st->hAgain = Mk(hwnd, L"BUTTON", IrqMeasureButtonText(false, 0).c_str(),
+                            BS_OWNERDRAW | WS_TABSTOP, IDC_IRQ_AGAIN);
             st->hCopy = Mk(hwnd, L"BUTTON", L"Copy measurement", BS_OWNERDRAW | WS_TABSTOP,
                            IDC_IRQ_COPY);
             st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP,
@@ -773,6 +1045,15 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetCtlFont(st->hCopy, theme::Font::UiBody, st->dpi);
             SetCtlFont(st->hClose, theme::Font::UiBody, st->dpi);
 
+            // Dark scrollbars on the three controls that scroll (documented SetWindowTheme;
+            // a Windows without the dark class keeps the light bar). The intro's margins are
+            // set after its font, which an EDIT may reset them from, and are re-applied on a
+            // DPI change; IrqLayout subtracts the same margins when it measures the intro.
+            theme::ApplyDarkScrollbars(st->hIntro);
+            theme::ApplyDarkScrollbars(st->hCores);
+            theme::ApplyDarkScrollbars(st->hDevices);
+            ApplyIntroMargins(st->hIntro, st->dpi);
+
             SetWindowTextW(st->hGroup, GroupSentence(st).c_str());
 
             // ONE ROW PER LOGICAL PROCESSOR, added once and never rebuilt. The stats behind
@@ -787,7 +1068,15 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 for (size_t i = 0; i < st->devices.size(); ++i)
                     SendMessageW(st->hDevices, LB_ADDSTRING, 0,
                                  reinterpret_cast<LPARAM>(L""));
-                if (!st->devices.empty()) SendMessageW(st->hDevices, LB_SETCURSEL, 0, 0);
+                // ROW 0 SELECTED AND IN VIEW. The list is still Mk's 10 x 10 here, which holds no
+                // whole row, so LB_SETCURSEL scrolls to top index 1 to "show" row 0, and the later
+                // resize keeps that: the detail below described a row scrolled out of sight
+                // (visual gate round 6c). [M] probe `scratchpad\lbtop`: top 1 after LB_SETCURSEL,
+                // still 1 after a 600 x 240 resize; LB_SETTOPINDEX 0 after it gives 0, kept.
+                if (!st->devices.empty()) {
+                    SendMessageW(st->hDevices, LB_SETCURSEL, 0, 0);
+                    SendMessageW(st->hDevices, LB_SETTOPINDEX, 0, 0);
+                }
             }
             if (st->devices.empty()) {
                 SetWindowTextW(st->hDevDetail,
@@ -811,10 +1100,7 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_SIZE:
-            if (st) {
-                IrqLayout(st, hwnd);
-                InvalidateRect(hwnd, nullptr, TRUE);
-            }
+            if (st) RelayoutAndRepaint(st, hwnd);
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mm = reinterpret_cast<MINMAXINFO*>(lp);
@@ -822,6 +1108,37 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int d = st ? st->dpi : DpiOf(hwnd);
             mm->ptMinTrackSize.x = theme::Dp(720, d);
             mm->ptMinTrackSize.y = theme::Dp(520, d);
+            // At least the height IrqLayout measured for the fixed text, the intro's minimum
+            // and both lists' minimums (Council round 2), so a size the user can drag to never
+            // clips a card. Window height = client height + the frame, measured on this window.
+            RECT wr, cr;
+            if (st && st->minClientH > 0 && GetWindowRect(hwnd, &wr) &&
+                GetClientRect(hwnd, &cr)) {
+                const LONG frameH = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+                const LONG wantH = static_cast<LONG>(st->minClientH) + (frameH > 0 ? frameH : 0);
+                if (wantH > mm->ptMinTrackSize.y) mm->ptMinTrackSize.y = wantH;
+            }
+            // Never a minimum the monitor cannot hold, and never more than ShowInterruptBench's
+            // own cap (the work area less Dp(40)): a minimum above that cap made Windows grow
+            // the new window past the work area, footer behind the taskbar (Council round 1:
+            // 1366x768 at 150%). Below the content floor above - a work area too short for the
+            // window's fixed text - IrqLayout still never draws over the footer: the intro and
+            // the lists give up all their height (IrqSplitHeights, test W15) and the fixed part
+            // is clipped above it. ptMaxTrackSize is left as Windows sets it: dragging a window
+            // larger than the screen is ordinary Windows behaviour and no finding asks to stop it.
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi;
+            ZeroMemory(&mi, sizeof(mi));
+            mi.cbSize = sizeof(mi);
+            if (mon && GetMonitorInfoW(mon, &mi)) {
+                const LONG margin = theme::Dp(40, d);
+                LONG capW = mi.rcWork.right - mi.rcWork.left - margin;
+                LONG capH = mi.rcWork.bottom - mi.rcWork.top - margin;
+                if (capW <= 0) capW = mi.rcWork.right - mi.rcWork.left;
+                if (capH <= 0) capH = mi.rcWork.bottom - mi.rcWork.top;
+                if (capW > 0 && mm->ptMinTrackSize.x > capW) mm->ptMinTrackSize.x = capW;
+                if (capH > 0 && mm->ptMinTrackSize.y > capH) mm->ptMinTrackSize.y = capH;
+            }
             return 0;
         }
         case WM_ERASEBKGND: {
@@ -833,7 +1150,7 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
-            if (dc && st) PaintIrq(st, dc);
+            if (dc && st) PaintIrq(st, hwnd, dc);
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -922,6 +1239,8 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetCtlFont(st->hAgain, theme::Font::UiBody, st->dpi);
             SetCtlFont(st->hCopy, theme::Font::UiBody, st->dpi);
             SetCtlFont(st->hClose, theme::Font::UiBody, st->dpi);
+            // After the font, as in WM_CREATE: the margins are in device pixels and scale.
+            ApplyIntroMargins(st->hIntro, st->dpi);
             {
                 const RECT* nr = reinterpret_cast<const RECT*>(lp);
                 if (nr)
@@ -929,8 +1248,7 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  nr->bottom - nr->top, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             // Re-MEASURED, not re-scaled: the font changed, so the wrap points did too.
-            IrqLayout(st, hwnd);
-            InvalidateRect(hwnd, nullptr, TRUE);
+            RelayoutAndRepaint(st, hwnd);
             return 0;
         }
         case WM_COMMAND: {
@@ -994,6 +1312,8 @@ void RegisterIrqClass() {
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = IrqProc;
+    wc.hIcon = AppIcon();
+    wc.hIconSm = AppIcon();
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;   // WM_ERASEBKGND paints appBg; no light flash on show
@@ -1037,10 +1357,19 @@ void RunIrqModalLoop(HWND hwnd, HWND owner) {
 // named as a default, in as many words, rather than passed off as the running answer.
 void ResolveGameGroup(IrqState* st, const Config& cfg, const Topology& topo, Engine* engine) {
     const Mask* m = nullptr;
+    std::wstring extremeBaseName;
+    std::vector<ULONG> extremeIds;
+    bool extremeMoved = false;
     if (engine) {
         const EngineStatus s = engine->GetStatus();
         if (s.active && !s.gameMaskName.empty()) {
-            m = cfg.FindMask(s.gameMaskName);
+            if (ResolveExtremeInspectMask(cfg, topo, s.gameMaskName, extremeBaseName,
+                                          extremeIds)) {
+                m = cfg.FindMask(extremeBaseName);
+                extremeMoved = m != nullptr;
+            } else {
+                m = cfg.FindMask(s.gameMaskName);
+            }
             if (m) st->groupSource = GameGroupSource::LiveProfile;
         }
     }
@@ -1052,8 +1381,13 @@ void ResolveGameGroup(IrqState* st, const Config& cfg, const Topology& topo, Eng
         st->groupSource = GameGroupSource::Unknown;
         return;
     }
-    st->groupMaskName = m->name;
-    st->groupLps = LpsForIds(topo, m->ids);
+    if (extremeMoved) {
+        st->groupMaskName = extremeBaseName + L" without Core 0, moved by Extreme game mode";
+        st->groupLps = LpsForIds(topo, extremeIds);
+    } else {
+        st->groupMaskName = m->name;
+        st->groupLps = LpsForIds(topo, m->ids);
+    }
     st->groupMaskValid = BuildIrqMask(topo, st->groupLps, st->groupMask);
 }
 
@@ -1093,9 +1427,10 @@ void ShowInterruptBench(HWND owner, const Config& cfg, const Topology& topo, Eng
     ZeroMemory(&mi, sizeof(mi));
     mi.cbSize = sizeof(mi);
     if (GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
+    int maxH = 0;
     if (work.right > work.left && work.bottom > work.top) {
         const int maxW = work.right - work.left - theme::Dp(40, dpi);
-        const int maxH = work.bottom - work.top - theme::Dp(40, dpi);
+        maxH = work.bottom - work.top - theme::Dp(40, dpi);
         if (w > maxW) w = maxW;
         if (h > maxH) h = maxH;
     }
@@ -1104,7 +1439,7 @@ void ShowInterruptBench(HWND owner, const Config& cfg, const Topology& topo, Eng
     if (x < work.left) x = work.left;
     if (y < work.top) y = work.top;
 
-    HWND hwnd = CreateWindowExW(0, kIrqClass, L"Game Optimizer - interrupt and DPC readout",
+    HWND hwnd = CreateWindowExW(0, kIrqClass, L"Game Optimizer - Interrupt and DPC readout",
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, owner,
                                 nullptr, GetModuleHandleW(nullptr), st);
     if (!hwnd) {
@@ -1113,6 +1448,28 @@ void ShowInterruptBench(HWND owner, const Config& cfg, const Topology& topo, Eng
         LogLine(L"[irq] the readout window could not be created, gle=%lu", GetLastError());
         delete st;
         return;
+    }
+
+    // THE DEFAULT HEIGHT IS MEASURED, NOT GUESSED. WM_CREATE has already laid the page out at
+    // the width above, so naturalH is the client height that shows the intro at its full
+    // measured height with both lists at their minimum plus six rows. The window grows to that (never
+    // shrinks below the height above) and stays inside the same work-area cap; on a screen
+    // too short for it the intro gives up height and scrolls. The window is not shown yet.
+    {
+        const IrqState* live =
+            reinterpret_cast<const IrqState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        RECT wr, cr;
+        if (live && live->naturalH > 0 && GetWindowRect(hwnd, &wr) && GetClientRect(hwnd, &cr)) {
+            const int frameH = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+            int wantH = live->naturalH + frameH;
+            if (maxH > 0 && wantH > maxH) wantH = maxH;
+            if (wantH > h) {
+                h = wantH;
+                y = work.top + ((work.bottom - work.top) - h) / 2;
+                if (y < work.top) y = work.top;
+                SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
     }
     g_hIrq = hwnd;
     RunIrqModalLoop(hwnd, owner);

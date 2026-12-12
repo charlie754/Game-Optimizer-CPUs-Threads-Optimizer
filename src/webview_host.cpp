@@ -1,4 +1,4 @@
-﻿// Game Optimizer - the sponsor strip, rendered by an embedded WebView2.
+// Game Optimizer - the sponsor strip, rendered by an embedded WebView2.
 // See webview_host.h for why this exists and the four rules it has to keep.
 //
 // ============================================================================
@@ -379,6 +379,8 @@ struct WebSponsor {
     LONG ref = 1;            // one reference for the owner; handlers add their own
     bool closed = false;     // WebSponsorDestroy has run; pending callbacks must do nothing
     bool reported = false;   // `ready` is called exactly once
+    bool still = false;      // the strip's animations are held; see WebSponsorSetStill
+    bool stillSent = false;  // the browser took the last script; false makes the next call retry
     bool firstSuccessfulNavigation = false;
 
     HWND parent = nullptr;
@@ -564,6 +566,28 @@ void PostBannerModel(WebSponsor* owner) {
     }
 }
 
+// One style element in the page's shadow root, present while the strip is held still. It is
+// applied from here and not written into the page, so the signed sponsor page stays as generated.
+void ApplyStill(WebSponsor* owner) {
+    if (owner == nullptr || owner->closed) return;
+    owner->stillSent = false;
+    if (owner->webview == nullptr) return;
+    const HRESULT hr = owner->webview->ExecuteScript(
+        owner->still
+            ? L"(()=>{const r=document.getElementById('h')?.shadowRoot;"
+              L"if(!r||r.getElementById('go-still'))return;"
+              L"const s=document.createElement('style');s.id='go-still';"
+              L"s.textContent='*,*::before,*::after{animation-play-state:paused!important}';"
+              L"r.appendChild(s);})()"
+            : L"document.getElementById('h')?.shadowRoot?.getElementById('go-still')?.remove()",
+        nullptr);
+    owner->stillSent = SUCCEEDED(hr);
+    if (FAILED(hr)) {
+        LogLine(L"[sponsor] holding the strip %s failed, hr=0x%08lx",
+                owner->still ? L"still" : L"live", static_cast<unsigned long>(hr));
+    }
+}
+
 // ===========================================================================
 // Handlers. Each is a COM object this file owns; each holds a reference on the WebSponsor so
 // a Settings window that closes mid-creation cannot leave a callback pointing at freed
@@ -636,13 +660,15 @@ public:
                 LogLine(L"[sponsor] NavigationStarting get_Uri failed, hr=0x%08lx",
                         static_cast<unsigned long>(uriHr));
             }
-            return S_OK;
+            // An address that cannot be read is refused too, once our own page is up.
+            return this->owner_->firstSuccessfulNavigation ? args->put_Cancel(TRUE) : S_OK;
         }
         const std::wstring u(uri);
         ::CoTaskMemFree(uri);
-        if (!StartsWithI(u, L"http://") && !StartsWithI(u, L"https://")) {
-            return S_OK;
-        }
+        // Our own page is the only document this view ever shows: once it has loaded, anything
+        // that is not a web address is refused as well, not only left unopened.
+        const bool webAddress = StartsWithI(u, L"http://") || StartsWithI(u, L"https://");
+        if (!webAddress && !this->owner_->firstSuccessfulNavigation) return S_OK;
 
         const HRESULT cancelHr = args->put_Cancel(TRUE);
         if (FAILED(cancelHr)) {
@@ -658,7 +684,7 @@ public:
                     static_cast<unsigned long>(userHr));
             return S_OK;
         }
-        if (userInitiated == TRUE && !this->owner_->closed) {
+        if (webAddress && userInitiated == TRUE && !this->owner_->closed) {
             OpenIfKnown(this->owner_->host, u);
         }
         return S_OK;
@@ -879,12 +905,14 @@ public:
         }
         o->firstSuccessfulNavigation = true;
         PostBannerModel(o);
+        if (o->still) ApplyStill(o);
         if (o->controller != nullptr) o->controller->put_IsVisible(TRUE);
         if (o->host != nullptr) {
             ::ShowWindow(o->host, SW_SHOWNA);
             if (::IsWindowVisible(o->host) && o->bannerToken != 0)
                 BannerHostVisible(o->bannerToken, true);
         }
+        LogLine(L"[sponsor] WebView2 banner page ready");
         o->Report(true);
         return S_OK;
     }
@@ -1310,6 +1338,12 @@ void WebSponsorMove(WebSponsor* w, const RECT& rc) {
         w->controller->put_Bounds(client);
         w->controller->NotifyParentWindowPositionChanged();
     }
+}
+
+void WebSponsorSetStill(WebSponsor* w, bool still) {
+    if (w == nullptr || w->closed || (w->still == still && w->stillSent)) return;
+    w->still = still;
+    ApplyStill(w);
 }
 
 void WebSponsorDestroy(WebSponsor* w) {

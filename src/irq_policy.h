@@ -205,6 +205,24 @@ inline std::wstring FormatCpuListWithCount(ULONG_PTR mask) {
     return s;
 }
 
+// "16 processors", "1 processor". The count alone, in the same words and the same singular
+// rule as FormatCpuListWithCount, for a column too narrow to hold the list itself.
+inline std::wstring IrqProcessorCountText(ULONG_PTR mask) {
+    const int n = IrqPopCount(mask);
+    if (n == 0) return L"no processors";
+    return std::to_wstring(n) + ((n == 1) ? L" processor" : L" processors");
+}
+
+// The "Windows target" column of the device list. The full list when it fits the column,
+// otherwise the COUNT of the set - never an ellipsis, because a list cut after "21-" reads as
+// a list and is not the list. The detail line under the list still prints the whole set.
+// Both widths are in pixels; measuring them is the caller's job, so the decision stays here
+// where a test can reach it.
+inline std::wstring IrqTargetColumnText(ULONG_PTR mask, int listTextWidth, int columnWidth) {
+    if (listTextWidth <= columnWidth) return FormatCpuList(mask);
+    return IrqProcessorCountText(mask);
+}
+
 // The game group's own processors, as a mask, so the overlap with a device's target set can
 // be shown in the same vocabulary. Refuses rather than truncates: an unknown or out-of-range
 // processor would silently drop a bit and the shown list would then be a different set from
@@ -508,9 +526,29 @@ inline const wchar_t* IrqUnreadableColumnText() { return L"could not be read"; }
 inline const wchar_t* IrqNotRecordedText() { return L"not recorded"; }
 inline const wchar_t* IrqNotSetText() { return L"not set"; }
 
-inline const wchar_t* IrqNotStartedText() {
-    return L"Collecting. The first collection primes the counters and is thrown away, so the "
-           L"numbers appear a few seconds after this page opens.";
+// THE SENTENCE WHILE A CAPTURE HAS NOT YET PRODUCED A FIGURE FOR THE GAME'S GROUP. It is shown
+// from the moment a capture starts - on open and after "Measure again" - until a processor in
+// the group has kIrqMinSamples valid samples, so it may not say "after this page opens".
+// Before visual gate round 6c (2026-12-07) only an EMPTY result got it; a capture one or two
+// samples in fell through to IrqNoGroupMeasuredSentence, the end-of-capture verdict, beside a
+// button still reading "Measuring 2 of 7...".
+inline std::wstring IrqNotStartedText() {
+    return L"Collecting. The first collection primes the counters and is thrown away, and a "
+           L"processor's figures appear once it has " + std::to_wstring(kIrqMinSamples) +
+           L" valid samples.";
+}
+
+// The cell a processor row shows while the capture is still running and that processor has
+// fewer than kIrqMinSamples valid samples. "not measured" is the end-of-capture state; this
+// one says the figure is on its way.
+inline const wchar_t* IrqCollectingCellText() { return L"collecting..."; }
+
+// Whether the capture is still too young to say anything about the game's group: a capture is
+// running and no processor in the group has reached kIrqMinSamples. While it holds, the
+// verdict is IrqNotStartedText, the heading dot is neutral and Copy is held back.
+inline bool IrqStillCollecting(bool capturing, const std::vector<CoreDpcStat>& cores) {
+    if (cores.empty()) return true;
+    return capturing && IrqHottestInGroupIndex(cores) < 0;
 }
 
 // THE HOT-PROCESSOR WARNING. Names the processor, its two figures, the spread the figure came
@@ -577,6 +615,80 @@ inline std::wstring IrqReproductionCommand() {
            L" - an instance named \"0,3\" is CPU 3 in processor group 0. This page throws away "
            L"the first collection, because a rate counter has nothing to compare against yet, "
            L"and averages the remaining " + std::to_wstring(kIrqCollects - 1) + L".";
+}
+
+// The caption of the button that starts a new capture. While a capture runs the button is
+// disabled, and a greyed "Measure again" with nothing beside it does not say why - so the
+// caption counts the usable samples against the same total the reproduction command quotes.
+// The total comes from kIrqCollects, never a typed 7.
+inline std::wstring IrqMeasureButtonText(bool capturing, int samplesSoFar) {
+    if (!capturing) return L"Measure again";
+    const int total = kIrqCollects - 1;
+    if (samplesSoFar < 0) samplesSoFar = 0;
+    if (samplesSoFar > total) samplesSoFar = total;
+    return L"Measuring " + std::to_wstring(samplesSoFar) + L" of " + std::to_wstring(total) +
+           L"...";
+}
+
+// THE IRQ WINDOW'S ELASTIC HEIGHTS. `available` is the client height left after every measured,
+// unclippable part (cards' fixed text, gaps, footer). Height is given up in this order:
+//   1. the two lists shrink to their minimums (above that, two thirds go to the processors);
+//   2. the intro shrinks, down to minIntro - it scrolls, so none of its text is lost;
+//   3. the two lists shrink TOGETHER, in proportion to their minimums, down to 0.
+//   4. with the lists at 0, the intro gives up the rest, below minIntro, down to 0.
+// Step 3 was "the PCI list takes what is left" until Council round 1 (2026-12-06): on a
+// 1366x768 screen at 125% the PCI list went to 0 while the processor list kept its minimum.
+// Step 4 is Council round 2: the intro used to keep minIntro even when that alone was more
+// than `available`, which pushed the cards below it past the footer. Nothing returned is
+// negative, and the three always sum to at most max(available, 0) - so the only height that
+// can still be clipped is the fixed part itself, which the window's minimum size covers.
+// The sums are taken in long long so no input can overflow them.
+struct IrqHeights {
+    int intro;
+    int coreList;
+    int devList;
+};
+
+inline IrqHeights IrqSplitHeights(int available, int introH, int minIntro, int minCore,
+                                  int minDev) {
+    if (available < 0) available = 0;
+    if (introH < 0) introH = 0;
+    if (minIntro > introH) minIntro = introH;
+    if (minIntro < 0) minIntro = 0;
+    if (minCore < 0) minCore = 0;
+    if (minDev < 0) minDev = 0;
+    const long long minLists = static_cast<long long>(minCore) + minDev;
+    IrqHeights h = { introH, minCore, minDev };
+    const long long spare = static_cast<long long>(available) - introH;
+    if (spare >= minLists) {
+        const long long twoThirds = spare * 2 / 3;
+        long long core = twoThirds > minCore ? twoThirds : minCore;
+        long long dev = spare - core;
+        if (dev < minDev) {
+            dev = minDev;
+            core = spare - minDev;
+        }
+        // spare <= available, an int, so both fit.
+        h.coreList = static_cast<int>(core);
+        h.devList = static_cast<int>(dev);
+        return h;
+    }
+    const long long shortBy = minLists - spare;
+    h.intro = static_cast<long long>(introH) - shortBy > minIntro
+                  ? static_cast<int>(introH - shortBy)
+                  : minIntro;
+    if (h.intro > available) h.intro = available;   // step 4
+    const int lists = available - h.intro;           // >= 0: h.intro <= available
+    if (lists >= minLists) {
+        h.coreList = minCore;
+        h.devList = lists - minCore;
+    } else {
+        h.coreList = minLists > 0 ? static_cast<int>(static_cast<long long>(lists) * minCore /
+                                                       minLists)
+                                  : 0;
+        h.devList = lists - h.coreList;
+    }
+    return h;
 }
 
 inline std::wstring IrqGameGroupSentence(GameGroupSource src, const std::wstring& groupMaskName,

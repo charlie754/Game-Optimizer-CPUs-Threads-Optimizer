@@ -470,6 +470,19 @@ int main() {
     const std::wstring autoRecheckRefusal = L"its automatic selection is no longer safe";
     const std::wstring raceRefusal = cd::GuardedReason(cd::GuardedWriteResult::NoLongerAllowed, 0);
 
+    // THE CAPTIONS THE WINDOW REALLY SHOWS (Council round 1, 2026-12-06): founder decision
+    // "Auto-assign GPU for gaming", and the card's own pair renamed Assign / Back so it is not
+    // read as the Settings footer's Apply / Cancel. Read from the live buttons, not the source.
+    const auto caption = [](HWND h) {
+        const int n = h ? GetWindowTextLengthW(h) : 0;
+        std::wstring text(static_cast<size_t>(n > 0 ? n : 0) + 1, L'\0');
+        text.resize(static_cast<size_t>(h ? GetWindowTextW(h, &text[0], n + 1) : 0));
+        return text;
+    };
+    Check(caption(st->hBulk) == L"Auto-assign GPU for gaming", "G9: bulk button reads Auto-assign GPU for gaming");
+    Check(caption(st->hApply) == L"Assign", "G4: the card's apply button reads Assign");
+    Check(caption(st->hClose) == L"Back", "G4: the card's close button reads Back");
+
     reset();
     Check(st->rows.size() == 2 && st->targetKey == bgKey, "two sibling versions and background target");
     if (st->rows.size() != 2) return 1;

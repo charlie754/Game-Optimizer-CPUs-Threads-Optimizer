@@ -61,6 +61,7 @@
 #include "irq_probe.h"
 #include "startup_warning.h"
 #include "topology.h"
+#include "theme_geom.h"
 #include "util.h"
 #include "version_label.h"
 #include "online_banner.h"
@@ -517,6 +518,40 @@ cd::Topology MakeNoSmtMachine() {
     }
     FinishTopology(t);
     return t;
+}
+
+void Test_TG1_ThemeGeometryHelpers() {
+    Case("TG1 theme geometry helpers");
+
+    const RECT centeredBox = {0, 0, 200, 30};
+    const RECT centered = cd::theme::InputEditRect(centeredBox, 16, 96);
+    CHECK_EQ(static_cast<int>(centered.left), 8);
+    CHECK_EQ(static_cast<int>(centered.top), 7);
+    CHECK_EQ(static_cast<int>(centered.right), 192);
+    CHECK_EQ(static_cast<int>(centered.bottom), 23);
+
+    const RECT narrowBox = {10, 10, 20, 20};
+    const RECT narrow = cd::theme::InputEditRect(narrowBox, 16, 96);
+    CHECK_EQ(static_cast<int>(narrow.top), 10);
+    CHECK_EQ(static_cast<int>(narrow.bottom), 20);
+    CHECK_EQ(static_cast<int>(narrow.left), 18);
+    CHECK_EQ(static_cast<int>(narrow.right), 18);
+
+    CHECK_EQ(cd::theme::CircleCoverage(4.0, 4.0, 4.5, 4.5, 4.0), 1.0);
+    CHECK_EQ(cd::theme::CircleCoverage(0.0, 0.0, 4.5, 4.5, 4.0), 0.0);
+    const double edgeCoverage = cd::theme::CircleCoverage(4.0, 0.0, 4.5, 4.5, 4.0);
+    CHECK(edgeCoverage > 0.0 && edgeCoverage < 1.0);
+
+    // Pill text contrast (founder 2026-12-06: dark text on the bright fills). Palette values
+    // from theme.cpp: appBg 0F1115, textOnAccent white, good 4ADE80, warn F5A524.
+    const COLORREF white = RGB(0xFF, 0xFF, 0xFF), dark = RGB(0x0F, 0x11, 0x15);
+    const COLORREF good = RGB(0x4A, 0xDE, 0x80), warn = RGB(0xF5, 0xA5, 0x24);
+    const double bw = cd::theme::ContrastRatio(white, RGB(0, 0, 0));
+    CHECK(bw > 20.99 && bw < 21.01);
+    CHECK(cd::theme::ContrastRatio(dark, good) > 7.0);
+    CHECK(cd::theme::ContrastRatio(dark, warn) > 7.0);
+    CHECK(cd::theme::ContrastRatio(white, good) < 2.0);
+    CHECK(cd::theme::ContrastRatio(white, warn) < 2.5);
 }
 
 // ===========================================================================
@@ -2274,12 +2309,12 @@ void Test_D_BuildTooltip() {
 
     Case("D active tooltip");
     cd::EngineStatus act = MakeActiveStatus(1, 4, 0, L"Overwatch");
-    CHECK_EQ(cd::BuildTooltip(act), L"Overwatch: Cache no SMT - 4 apps on Freq");
+    CHECK_EQ(cd::BuildTooltip(act), L"Overwatch: Cache no SMT - 4 processes on Freq");
 
     Case("D degraded tooltip");
     cd::EngineStatus deg = MakeActiveStatus(4, 2, 2, L"Overwatch");
     CHECK_EQ((int)deg.governed.size(), 6);
-    CHECK_EQ(cd::BuildTooltip(deg), L"Overwatch: Cache no SMT - 2 of 6 apps blocked");
+    CHECK_EQ(cd::BuildTooltip(deg), L"Overwatch: Cache no SMT - 2 of 6 processes not moved");
 
     Case("D a very long profile name is truncated to 127 chars (NOTIFYICONDATA szTip)");
     cd::EngineStatus big = MakeActiveStatus(1, 4, 0, std::wstring(500, L'A'));
@@ -2799,11 +2834,12 @@ void Test_F2_ResolveForegroundPid() {
     Case("F2 our own window never becomes the foreground answer");
     const DWORD kUs = 4242;
 
-    // The hook has a value. It was recorded under WINEVENT_SKIPOWNPROCESS, so it is already
-    // the last foreground that was NOT ours and is used verbatim - including at the instant
-    // our own Settings window is the one in front.
+    // Our own Settings window is not the foreground answer, so keep the cached foreign pid.
     CHECK_EQ(cd::ResolveForegroundPid(1000, kUs, kUs), 1000u);
-    CHECK_EQ(cd::ResolveForegroundPid(1000, 500, kUs), 1000u);
+    // A live foreign window now beats a possibly stale cache.
+    CHECK_EQ(cd::ResolveForegroundPid(1000, 500, kUs), 500u);
+    // No window in front: keep the last known foreign pid.
+    CHECK_EQ(cd::ResolveForegroundPid(1000, 0, kUs), 1000u);
 
     // No cached value and our own window is in front: NOT KNOWN. Answering with our own pid
     // is what let opening the window to watch the rule be the thing that stopped it.
@@ -2813,8 +2849,44 @@ void Test_F2_ResolveForegroundPid() {
     CHECK_EQ(cd::ResolveForegroundPid(0, 500, kUs), 500u);
 
     // No self pid known at all still answers, and pid 0 stays "nothing".
+    CHECK_EQ(cd::ResolveForegroundPid(1000, 500, 0), 500u);
     CHECK_EQ(cd::ResolveForegroundPid(0, 500, 0), 500u);
     CHECK_EQ(cd::ResolveForegroundPid(0, 0, kUs), 0u);
+}
+
+void Test_F3_ForegroundPublicationAndLiveAnswer() {
+    Case("F3 foreground publication does not lose a newer hook update");
+    volatile LONG slot = 5;
+    CHECK(cd::PublishForegroundIfUnchanged(&slot, 5, 7));
+    CHECK_EQ(static_cast<int>(::InterlockedCompareExchange(&slot, 0, 0)), 7);
+
+    slot = 9;
+    CHECK(!cd::PublishForegroundIfUnchanged(&slot, 5, 7));
+    CHECK_EQ(static_cast<int>(::InterlockedCompareExchange(&slot, 0, 0)), 9);
+
+    struct ForegroundReset {
+        ForegroundReset() {
+            cd::SetForegroundWindowPidForTests(false, 0);
+            cd::SetForegroundCacheForTests(0);
+        }
+        ~ForegroundReset() {
+            cd::SetForegroundWindowPidForTests(false, 0);
+            cd::SetForegroundCacheForTests(0);
+        }
+    } reset;
+
+    const DWORD selfPid = ::GetCurrentProcessId();
+    const DWORD foreignPid = selfPid == 0xFFFFFFFFu ? 1u : selfPid + 1u;
+    const DWORD cachedPid = 424242u;
+    cd::SetForegroundCacheForTests(cachedPid);
+    cd::SetForegroundWindowPidForTests(true, 0);
+    CHECK_EQ(cd::GetForegroundPid(), cachedPid);
+    cd::SetForegroundWindowPidForTests(true, selfPid);
+    CHECK_EQ(cd::GetForegroundPid(), cachedPid);
+    cd::SetForegroundWindowPidForTests(true, foreignPid);
+    CHECK_EQ(cd::GetForegroundPid(), foreignPid);
+    cd::SetForegroundWindowPidForTests(true, 0);
+    CHECK_EQ(cd::GetForegroundPid(), foreignPid);
 }
 
 void Test_G1_FullyParkedWarningNamesRunningVCacheCause() {
@@ -3383,10 +3455,41 @@ void Test_K7_KeyComparisonIsExactAndDoesNotFoldCase() {
 // not the service does, so its state is noise; showing it read as "the stop failed".
 void Test_L1_VCacheEnvironmentNamesOnlyTheService() {
     Case("L1 V-Cache environment wording names only the service");
+    // ONE line since review W2-S (2026-12-06): no line break, no indent, "service" once.
     CHECK_EQ(cd::FormatAmdVCacheComponentsEnvironmentStatus(
                  cd::AmdVCacheServiceState::InstalledButStopped),
-             L"AMD 3D V-Cache Performance Optimizer\r\n"
-             L"  service (amd3dvcacheSvc): Installed but stopped");
+             L"AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): Installed but "
+             L"stopped");
+
+    Case("L1b the Settings environment service line is one line naming the service once");
+    // FormatAmdVCacheServiceEnvironmentLine is the line the environment card actually shows
+    // (settings.cpp UpdateEnvironmentSection). Every state and every start value, including
+    // the "restart required" suffix and an unreadable start (-1).
+    const cd::AmdVCacheServiceState states[] = {
+        cd::AmdVCacheServiceState::NotDeterminable, cd::AmdVCacheServiceState::NotInstalled,
+        cd::AmdVCacheServiceState::InstalledButStopped, cd::AmdVCacheServiceState::Running};
+    const int starts[] = {-1, 2, 3, 4};
+    const std::wstring svc = L"service (amd3dvcacheSvc)";
+    for (cd::AmdVCacheServiceState state : states) {
+        for (int start : starts) {
+            const std::wstring line = cd::FormatAmdVCacheServiceEnvironmentLine(state, start);
+            const size_t at = line.find(svc);
+            CHECK(at != std::wstring::npos);
+            if (at != std::wstring::npos)
+                CHECK(line.find(svc, at + 1) == std::wstring::npos);
+            const size_t word = line.find(L"service");
+            CHECK(word != std::wstring::npos);
+            if (word != std::wstring::npos)
+                CHECK(line.find(L"service", word + 1) == std::wstring::npos);
+            CHECK(line.find(L"\r") == std::wstring::npos);
+            CHECK(line.find(L"\n") == std::wstring::npos);
+            CHECK(line.compare(0, 37, L"AMD 3D V-Cache Performance Optimizer ") == 0);
+        }
+    }
+    CHECK_EQ(cd::FormatAmdVCacheServiceEnvironmentLine(
+                 cd::AmdVCacheServiceState::Running, 4),
+             L"AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): Running, start "
+             L"type Disabled - restart required");
 }
 
 void Test_M1_MissingVCacheOriginalStartDefaultsMinusOne() {
@@ -3564,6 +3667,21 @@ void Test_S1_AgentRunningShowsActive() {
     const std::wstring text = cd::Page2VCacheText(env, false);
     CHECK(text.find(L"is ACTIVE") != std::wstring::npos);
     CHECK(text.find(L"amd3dvcacheUser.exe") != std::wstring::npos);
+}
+
+// The environment warning puts a "Stop AMD 3D V-Cache optimizer" button under this text on the
+// same condition (agent running), so the text must not say the app never stops it.
+void Test_S1b_AgentRunningTextAgreesWithStopButton() {
+    Case("S1b agent running -> text says the app stops it only when asked, never "
+         "'Game Optimizer does not stop'");
+    cd::EnvironmentInfo env;
+    env.amdVCacheAgentRunning = true;
+    for (bool lead : { false, true }) {
+        const std::wstring text = cd::Page2VCacheText(env, lead);
+        CHECK(text.find(L"Game Optimizer does not stop") == std::wstring::npos);
+        CHECK(text.find(L"Game Optimizer does not start or configure it, and stops it only when "
+                        L"you ask.") != std::wstring::npos);
+    }
 }
 
 void Test_S2_AgentNotRunningServiceStoppedShowsNotActive() {
@@ -4454,6 +4572,77 @@ void Test_W4_IrqFormatCpuList() {
     CHECK_EQ(cd::IrqPopCount(0xFFFFFFFFFFFFFFFFull), 64);
 }
 
+void Test_W14_IrqTargetColumnFallsBackToCount() {
+    Case("W14 a target set too long for its column shows its count, never a cut list");
+    // The device list's "Windows target" column. The widths are pixels the window measured;
+    // the decision is this pure function's. A list that fits is shown whole; one that does not
+    // is shown as the number of processors in the set, in FormatCpuListWithCount's words.
+    const ULONG_PTR striped = cd::IrqTargetSetToMask(0x66666666u);   // 16 processors
+    CHECK_EQ(cd::IrqTargetColumnText(striped, 120, 200),
+             L"1-2, 5-6, 9-10, 13-14, 17-18, 21-22, 25-26, 29-30");
+    CHECK_EQ(cd::IrqTargetColumnText(striped, 200, 200),
+             L"1-2, 5-6, 9-10, 13-14, 17-18, 21-22, 25-26, 29-30");   // exactly fits
+    CHECK_EQ(cd::IrqTargetColumnText(striped, 201, 200), L"16 processors");
+    CHECK_EQ(cd::IrqTargetColumnText(0x0000000000000008ull, 40, 20), L"1 processor");
+    CHECK_EQ(cd::IrqProcessorCountText(0ull), L"no processors");
+}
+
+void Test_W15_IrqHeightsShrinkBothLists() {
+    Case("W15 a short IRQ window shrinks the intro first, then both lists together");
+    // Council round 1 (2026-12-06): the PCI list used to drop to 0 while the processor list
+    // kept its whole minimum. Figures: intro 100 tall (min 48), lists min 96 and 80.
+    // Plenty: intro whole, the spare split two thirds / one third.
+    cd::IrqHeights h = cd::IrqSplitHeights(400, 100, 48, 96, 80);
+    CHECK_EQ(h.intro, 100);
+    CHECK_EQ(h.coreList, 200);
+    CHECK_EQ(h.devList, 100);
+    // Exactly enough: everything at its own height or minimum.
+    h = cd::IrqSplitHeights(276, 100, 48, 96, 80);
+    CHECK_EQ(h.intro, 100);
+    CHECK_EQ(h.coreList, 96);
+    CHECK_EQ(h.devList, 80);
+    // 30 short: the intro gives it up, the lists keep their minimums.
+    h = cd::IrqSplitHeights(246, 100, 48, 96, 80);
+    CHECK_EQ(h.intro, 70);
+    CHECK_EQ(h.coreList, 96);
+    CHECK_EQ(h.devList, 80);
+    // Past the intro's minimum: 88 for the lists, shared 96:80 - neither is zero.
+    h = cd::IrqSplitHeights(136, 100, 48, 96, 80);
+    CHECK_EQ(h.intro, 48);
+    CHECK_EQ(h.coreList, 48);
+    CHECK_EQ(h.devList, 40);
+    // Less than the intro's minimum (Council round 2): the intro takes what there is, below
+    // its minimum, rather than pushing the cards under it past the footer.
+    h = cd::IrqSplitHeights(20, 100, 48, 96, 80);
+    CHECK_EQ(h.intro, 20);
+    CHECK_EQ(h.coreList, 0);
+    CHECK_EQ(h.devList, 0);
+    h = cd::IrqSplitHeights(-50, 100, 48, 96, 80);
+    CHECK(h.intro == 0 && h.coreList == 0 && h.devList == 0);
+    // An intro shorter than its minimum is never stretched.
+    h = cd::IrqSplitHeights(150, 30, 48, 96, 80);
+    CHECK_EQ(h.intro, 30);
+    // THE INVARIANT, over every height from -10 to 600 and three intro sizes: nothing is
+    // negative and the three never sum past what is available, so only the fixed part of the
+    // window can ever be clipped.
+    bool fits = true;
+    for (int introH : { 30, 100, 250 }) {
+        for (int avail = -10; avail <= 600; ++avail) {
+            const cd::IrqHeights s = cd::IrqSplitHeights(avail, introH, 48, 96, 80);
+            const long long sum = static_cast<long long>(s.intro) + s.coreList + s.devList;
+            if (s.intro < 0 || s.coreList < 0 || s.devList < 0 || s.intro > introH ||
+                sum > (avail > 0 ? avail : 0))
+                fits = false;
+        }
+    }
+    CHECK(fits);
+    // Extreme inputs cannot overflow the sums (they are taken in long long).
+    const int big = (std::numeric_limits<int>::max)();
+    h = cd::IrqSplitHeights(big, 100, 48, big, big);
+    CHECK(h.intro >= 0 && h.coreList >= 0 && h.devList >= 0);
+    CHECK(static_cast<long long>(h.intro) + h.coreList + h.devList <= big);
+}
+
 void Test_W5_IrqTemporalTargetSetDecode() {
     Case("W5 the two measured temporal target sets decode to complementary striped halves");
     // [M] 2026-09-08: the reference machine's RTX 5090 read TargetSet = 0x99999999 and its
@@ -4837,6 +5026,7 @@ std::vector<std::wstring> IrqEveryUserString() {
     v.push_back(cd::IrqNotRecordedText());
     v.push_back(cd::IrqNotSetText());
     v.push_back(cd::IrqNotStartedText());
+    v.push_back(cd::IrqCollectingCellText());
     v.push_back(cd::IrqCardHeadingText());
     v.push_back(cd::IrqCardLineText());
     v.push_back(cd::IrqCardButtonCaption());
@@ -4885,6 +5075,10 @@ std::vector<std::wstring> IrqEveryUserString() {
     v.push_back(cd::IrqNotMeasuredSentence(9));
     v.push_back(cd::FormatCpuListWithCount(0x00000000FFFF0000ull));
     v.push_back(cd::FormatCpuListWithCount(0ull));
+    v.push_back(cd::IrqProcessorCountText(0x00000000FFFF0000ull));
+    v.push_back(cd::IrqProcessorCountText(0x0000000000000008ull));
+    v.push_back(cd::IrqMeasureButtonText(false, 0));
+    v.push_back(cd::IrqMeasureButtonText(true, 4));
     return v;
 }
 
@@ -5015,6 +5209,49 @@ void Test_Y6_IrqReproductionCommandIsExact() {
     // once: both numbers in it come from kIrqCollects and kIrqMinSamples.
     CHECK_EQ(cd::kIrqCollects, 8);
     CHECK_EQ(cd::kIrqMinSamples, 3);
+}
+
+void Test_Y12_IrqMeasureButtonCaption() {
+    Case("Y12 the Measure button counts the capture against the 7 the command above promises");
+    // While a capture runs the button is disabled; its caption is what says why. The total
+    // is kIrqCollects - 1, the same 7 Y6 pins into the reproduction command.
+    CHECK_EQ(cd::IrqMeasureButtonText(true, 0), L"Measuring 0 of 7...");
+    CHECK_EQ(cd::IrqMeasureButtonText(true, 4), L"Measuring 4 of 7...");
+    CHECK_EQ(cd::IrqMeasureButtonText(false, 0), L"Measure again");
+    CHECK_EQ(cd::IrqMeasureButtonText(false, 7), L"Measure again");
+    // Out-of-range counts are held to the capture's own bounds rather than printed.
+    CHECK_EQ(cd::IrqMeasureButtonText(true, 9), L"Measuring 7 of 7...");
+    CHECK_EQ(cd::IrqMeasureButtonText(true, -1), L"Measuring 0 of 7...");
+}
+
+void Test_Y13_IrqCollectingIsNotAVerdict() {
+    Case("Y13 a capture two samples in is 'collecting', never the end-of-capture verdict");
+    // [M] Visual gate round 6c (2026-12-07): two samples into a capture the page printed "No
+    // processor in "Cache" ... returned enough valid samples" with a green dot and "not
+    // measured" rows, beside a button reading "Measuring 2 of 7...".
+    CHECK_EQ(cd::IrqNotStartedText(),
+             L"Collecting. The first collection primes the counters and is thrown away, and a "
+             L"processor's figures appear once it has 3 valid samples.");
+    CHECK_EQ(std::wstring(cd::IrqCollectingCellText()), L"collecting...");
+
+    std::vector<cd::CoreDpcStat> none;
+    CHECK(cd::IrqStillCollecting(true, none));
+    CHECK(cd::IrqStillCollecting(false, none));
+    // Two samples each: below kIrqMinSamples, so nothing in the group is measured yet.
+    std::vector<cd::CoreDpcStat> young;
+    young.push_back(IrqStat(0, cd::kIrqMinSamples - 1, 0.5, 0.1, true));
+    young.push_back(IrqStat(1, cd::kIrqMinSamples - 1, 0.5, 0.1, true));
+    CHECK(cd::IrqStillCollecting(true, young));
+    // The same rows once the capture has ENDED are the "not measured" verdict, not collecting.
+    CHECK(!cd::IrqStillCollecting(false, young));
+    // A group processor with enough samples ends collecting even while the capture runs.
+    std::vector<cd::CoreDpcStat> measured = young;
+    measured.push_back(IrqStat(2, cd::kIrqMinSamples, 0.5, 0.1, true));
+    CHECK(!cd::IrqStillCollecting(true, measured));
+    // A measured processor OUTSIDE the group does not: the sentence is about the group.
+    std::vector<cd::CoreDpcStat> outside = young;
+    outside.push_back(IrqStat(3, cd::kIrqMinSamples, 0.5, 0.1, false));
+    CHECK(cd::IrqStillCollecting(true, outside));
 }
 
 void Test_Y7_IrqPolicyStateTextIsExact() {
@@ -5424,11 +5661,13 @@ void Test_Z9_AutoPinGreysUnderExtremeMode() {
     // sentence, which tells the operator their stored setting has been cleared - and the
     // whole point of this change is that Profile::autoPin is NOT touched.
     const std::wstring superseded = cd::AutoPinSupersededByExtremeText();
+    // Shortened 2026-12-06 (UI polish, P11: the old sentence left "on." alone on its last
+    // line). It keeps "covers": AC3d's rule stands over the polish spec's draft "moves".
     CHECK_EQ(superseded,
-             L"Extreme game mode already covers every background process, so this rule cannot "
-             L"add anything while it is on.");
-    // AND IT NO LONGER SAYS "moves". Same reason as AC3d: this app requests an assignment
-    // and Windows may refuse it, so no status line may state the move as a fact.
+             L"Extreme game mode already covers every background process, so auto-pin adds "
+             L"nothing.");
+    // AND IT NEVER SAYS "moves". Same reason as AC3d: this app requests an assignment and
+    // Windows may refuse it, so no status line may state the move as a fact.
     CHECK(superseded.find(L"moves") == std::wstring::npos);
     CHECK(superseded.find(L"is off") == std::wstring::npos);
     CHECK(superseded.find(L"Extreme game mode") != std::wstring::npos);
@@ -5543,13 +5782,20 @@ void Test_Z11_VCacheActiveRow() {
     // as long as the string is. A reworded sentence must fail here and be re-measured.
     CHECK_EQ(cd::AmdVCacheActiveWarningText(),
              L"Warning - AMD 3D V-Cache is active. Game would not be fully optimized. "
-             L"Please turn it off in Setting");
+             L"Please turn it off in Settings");
 
-    Case("Z11b it points at the tab by its NEW name - 'Setting', not 'General'");
+    Case("Z11b it points at the tab by its NEW name - 'Settings', not 'General'");
     // The tab was renamed in the same change. A warning that sends the user to a tab that
     // does not exist is worse than no warning, and this is the assertion that ties the two
-    // halves of that change together.
-    CHECK(cd::AmdVCacheActiveWarningText().find(L"in Setting") != std::wstring::npos);
+    // halves of that change together. Founder decision 2026-12-06 renamed "Setting" to
+    // "Settings"; the sentence must name the tab exactly as kSettingsPageLabels[3] reads.
+    CHECK(cd::AmdVCacheActiveWarningText().find(L"in Settings") != std::wstring::npos);
+    {
+        const std::wstring tail = std::wstring(L"in ") + cd::kSettingsPageLabels[3];
+        const std::wstring warn = cd::AmdVCacheActiveWarningText();
+        CHECK(warn.size() >= tail.size() &&
+              warn.compare(warn.size() - tail.size(), tail.size(), tail) == 0);
+    }
     CHECK(cd::AmdVCacheActiveWarningText().find(L"General") == std::wstring::npos);
 
     Case("Z11c the row is driven by the AGENT, and EITHER live source can raise it");
@@ -5595,11 +5841,13 @@ void Test_Z11_VCacheActiveRow() {
 }
 
 void Test_Z10_BlockedLineGroupsAndCaps() {
-    Case("Z10 nothing blocked - the promise sentence is unchanged");
+    Case("Z10 nothing blocked - the promise sentence, pinned");
+    // Reworded by review W2-S (2026-12-06), objective S8: it says what was TRIED and refused,
+    // and keeps the promise that a refused process is named rather than skipped.
     CHECK_EQ(cd::FormatBlockedProcessesLine(std::vector<std::wstring>(), 10),
-             L"No processes are currently blocked. Game Optimizer runs unelevated on "
-             L"purpose; anything it cannot touch will be named here rather than skipped "
-             L"silently.");
+             L"Nothing Game Optimizer tried to move was refused. It runs unelevated on "
+             L"purpose; a process it is not allowed to move will be named here rather than "
+             L"skipped silently.");
 
     Case("Z10b many processes of one app are ONE name, and the two counts are both reported");
     std::vector<std::wstring> many;
@@ -8373,8 +8621,9 @@ void Test_AJ_GpuPolicy() {
         // while Apply writes whatever the picker shows.
         const std::wstring one = cd::FormatGpuIsolateStatusLine(7, 2, 1);
         const std::wstring many = cd::FormatGpuIsolateStatusLine(7, 2, 2);
-        CHECK(one.find(L"tick it and Apply to put it on the GPU chosen above") != std::wstring::npos);
-        CHECK(many.find(L"tick them and Apply to put them on the GPU chosen above") != std::wstring::npos);
+        // W2-G, 2026-12-06: the card's button is "Assign" now (it was "Apply", which Settings' own footer also says)
+        CHECK(one.find(L"tick it and Assign to put it on the GPU chosen above") != std::wstring::npos);
+        CHECK(many.find(L"tick them and Assign to put them on the GPU chosen above") != std::wstring::npos);
         CHECK(one.find(L"again") == std::wstring::npos);
         CHECK(many.find(L"again") == std::wstring::npos);
     }
@@ -9006,10 +9255,11 @@ void Test_AJ_GpuPolicy() {
 
     Case("AJ38 fixed v0.5.6 wording reads exactly as shipped");
     {
-        // the status line that says why Auto assign is off while the main GPU is the target
+        // the status line that says why Auto assign is off while the main GPU is the target - W2-G, 2026-12-06: the
+        // button's caption is "Auto-assign GPU for gaming" (founder decision) and the card's own button is "Assign"
         CHECK_EQ(cd::FormatMainGpuStatusLine(),
-                 std::wstring(L"Auto assign GPU for Gaming is off while the main GPU is chosen - it only moves "
-                              L"background apps off that GPU. Tick applications and Apply to put them on the main GPU."));
+                 std::wstring(L"Auto-assign GPU for gaming is off while the main GPU is chosen - it only moves "
+                              L"background apps off that GPU. Tick applications and Assign to put them on the main GPU."));
 
         // the Settings tabs, in page order. settings.cpp is not in this build, so settings_pages.h is the only
         // place a test can see them; the tab bar, its fallback buttons and the page headings all read that array.
@@ -9017,7 +9267,8 @@ void Test_AJ_GpuPolicy() {
         CHECK_EQ(std::wstring(cd::kSettingsPageLabels[0]), std::wstring(L"Profiles"));
         CHECK_EQ(std::wstring(cd::kSettingsPageLabels[1]), std::wstring(L"CPU Core Map"));
         CHECK_EQ(std::wstring(cd::kSettingsPageLabels[2]), std::wstring(L"GPU Assignment"));
-        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[3]), std::wstring(L"Setting"));
+        // founder decision 2026-12-06, "Rename to Settings"
+        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[3]), std::wstring(L"Settings"));
     }
 
     Case("AJ39 a refresh of the tab keeps a tick only for the same program, GPU and row, and says a leftover record once");
@@ -9116,7 +9367,7 @@ void Test_AJ_GpuPolicy() {
         CHECK_EQ(cd::FormatNothingToMoveLine(0),
                  std::wstring(L"Every application that can be moved is already assigned to that GPU."));
         const std::wstring pinned = L"Every application that can be moved is already assigned to that GPU or pinned to "
-                                    L"the main GPU. Auto assign GPU for Gaming leaves applications pinned to the main GPU "
+                                    L"the main GPU. Auto-assign GPU for gaming leaves applications pinned to the main GPU "
                                     L"where they are.";
         CHECK(cd::FormatNothingToMoveLine(0).find(L"already on") == std::wstring::npos);
         CHECK(pinned.find(L"already on") == std::wstring::npos);
@@ -9357,6 +9608,7 @@ void Test_AJ_GpuPolicy() {
             for (size_t n = 1; n <= 2; ++n) {
                 const std::wstring s = cd::FormatLostWithoutTargetLine(n, canChoose != 0);
                 CHECK(s.find(L"Apply") == std::wstring::npos);
+                CHECK(s.find(L"Assign") == std::wstring::npos);   // the card's button since W2-G, 2026-12-06
                 CHECK(s.find(L"chosen above") == std::wstring::npos);
                 CHECK((s.find(L"No GPU is available") == std::wstring::npos) == (canChoose != 0));
             }
@@ -9430,7 +9682,7 @@ void Test_AJ_GpuPolicy() {
 
         // the reason beside the greyed button
         CHECK_EQ(cd::FormatIncompleteScanStatusLine(),
-                 std::wstring(L"Auto assign GPU for Gaming is off because Windows' GPU settings could not all be read, so "
+                 std::wstring(L"Auto-assign GPU for gaming is off because Windows' GPU settings could not all be read, so "
                               L"an application pinned to the main GPU might not be recognised. Tick applications by hand "
                               L"to change them."));
 
@@ -9688,7 +9940,7 @@ void Test_AI2_DriftStatusLine() {
     CHECK(result.find(L"its") != std::wstring::npos);
     // THE FIX THAT WORKS, NOT "restart it". This case used to PIN the false instruction: the live
     // path has no registry entry, so a restart reapplies nothing. Caught in the window's screenshot.
-    CHECK(result.find(L"tick it and Apply") != std::wstring::npos);
+    CHECK(result.find(L"tick it and Assign") != std::wstring::npos);   // "Apply" until W2-G, 2026-12-06
     CHECK(result.find(L"restart") == std::wstring::npos);
     CHECK(result.find(L"isolated") == std::wstring::npos);
 
@@ -9696,7 +9948,7 @@ void Test_AI2_DriftStatusLine() {
     result = cd::FormatGpuIsolateStatusLine(7, 2, 3);
     CHECK(result.find(L"3 apps lost") != std::wstring::npos);
     CHECK(result.find(L"their") != std::wstring::npos);
-    CHECK(result.find(L"tick them and Apply") != std::wstring::npos);
+    CHECK(result.find(L"tick them and Assign") != std::wstring::npos);   // "Apply" until W2-G, 2026-12-06
     CHECK(result.find(L"restart") == std::wstring::npos);
     CHECK(result.find(L"isolated") == std::wstring::npos);
 
@@ -9708,6 +9960,20 @@ void Test_AI2_DriftStatusLine() {
     result = cd::FormatGpuIsolateStatusLine(5, 2, 1);
     CHECK(result.find(L"lost") != std::wstring::npos);
     CHECK(result.find(L"5 background") == std::wstring::npos);
+}
+
+// W2-G, 2026-12-06: the tab lists the rows that lost their assignment FIRST and draws their GPU column in amber, and the
+// sentence says so; it names the card's own button, "Assign", and keeps one space between its two sentences.
+void Test_AI3_LostRowsListedFirst() {
+    Case("AI3 the lost-assignment sentence says the rows are listed first, marked in amber, with one space between sentences");
+    const std::wstring one = cd::FormatGpuIsolateStatusLine(0, 2, 1);
+    const std::wstring three = cd::FormatGpuIsolateStatusLine(7, 2, 3);
+    CHECK_EQ(one, std::wstring(L"1 app lost its GPU assignment after an update. It is listed first, marked in amber - "
+                               L"tick it and Assign to put it on the GPU chosen above."));
+    CHECK_EQ(three, std::wstring(L"3 apps lost their GPU assignment after an update. They are listed first, marked in "
+                                 L"amber - tick them and Assign to put them on the GPU chosen above."));
+    CHECK(one.find(L"  ") == std::wstring::npos);
+    CHECK(three.find(L"  ") == std::wstring::npos);
 }
 
 }  // namespace
@@ -14226,6 +14492,14 @@ void Test_AO7_ResumeAfterExpiry() {
     cd::BannerHostSetModelForTest(nullptr);
 }
 
+// ===========================================================================
+// BACKGROUND GAME PAUSE (v0.7.0) - one file per task so parallel work cannot collide.
+// ===========================================================================
+#include "bgpause_policy_tests.inc"
+#include "suspender_tests.inc"
+#include "engine_pause_tests.inc"
+#include "dpc_monitor_tests.inc"
+
 void Test_AO8_WebViewNavigationCompletedAbiAndReadinessGate() {
     Case("AO8 ICoreWebView2NavigationCompletedEventArgs vtable order and readiness gate");
     std::ifstream in("src\\webview_host.cpp", std::ios::binary);
@@ -14255,9 +14529,15 @@ void Test_AO8_WebViewNavigationCompletedAbiAndReadinessGate() {
     CHECK(src.find("if (!forcedNavigation) owner->Report(true)") == std::string::npos);
 }
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wcscmp(argv[1], L"--minimize-test-window") == 0) {
+        return suspender_test_detail::RunMinimizeTestWindow(argv[2]);
+    }
     std::printf("Game Optimizer unit tests\n");
     std::printf("=======================\n");
+
+    std::printf("\n== TG. Theme geometry helpers ==\n");
+    Test_TG1_ThemeGeometryHelpers();
 
     std::printf("\n== A. Topology ==\n");
     Test_A1_ReferenceMachine();
@@ -14319,6 +14599,7 @@ int main() {
     std::printf("\n== F. Auto-pin readout and foreground ==\n");
     Test_F1_AutoPinnedExeNames();
     Test_F2_ResolveForegroundPid();
+    Test_F3_ForegroundPublicationAndLiveAnswer();
 
     std::printf("\n== G. Parked-mask warning ==\n");
     Test_G1_FullyParkedWarningNamesRunningVCacheCause();
@@ -14473,6 +14754,7 @@ int main() {
 
     std::printf("\n== S. AMD V-Cache body text names the agent ==\n");
     Test_S1_AgentRunningShowsActive();
+    Test_S1b_AgentRunningTextAgreesWithStopButton();
     Test_S2_AgentNotRunningServiceStoppedShowsNotActive();
     Test_S3_ServiceRunningButAgentNotRunningShowsNotActive();
     Test_S4_ServiceStoppedButAgentRunningShowsActive();
@@ -14483,6 +14765,8 @@ int main() {
     Test_W2_IrqTranspositionIsAFailureInTheSuite();
     Test_W3_IrqDecoderLengths();
     Test_W4_IrqFormatCpuList();
+    Test_W14_IrqTargetColumnFallsBackToCount();
+    Test_W15_IrqHeightsShrinkBothLists();
     Test_W13_IrqRegistryReadGuards();
     Test_W5_IrqTemporalTargetSetDecode();
     Test_W6_IrqReferenceMachineIsInScope();
@@ -14515,6 +14799,8 @@ int main() {
     Test_Y4_IrqNothingMeasuredSentencesAreExact();
     Test_Y5_IrqGameGroupSentenceIsExact();
     Test_Y6_IrqReproductionCommandIsExact();
+    Test_Y12_IrqMeasureButtonCaption();
+    Test_Y13_IrqCollectingIsNotAVerdict();
     Test_Y7_IrqPolicyStateTextIsExact();
     Test_Y8_IrqDisagreementSentenceIsExact();
     Test_Y9_IrqNoSentenceHardcodesAGroupName();
@@ -14605,6 +14891,7 @@ int main() {
     std::printf("\n== AI. Orphaned GPU assignments ==\n");
     Test_AI1_FindOrphanedAssignments();
     Test_AI2_DriftStatusLine();
+    Test_AI3_LostRowsListedFirst();
 
     std::printf("\n== AK. Which GPU CUDA uses ==\n");
     Test_AK1_ParseUniversalGpuId();
@@ -14658,6 +14945,15 @@ int main() {
     Test_AM1_TheQrMessageAcceptsOnlyItsTwoForms();
     Test_AM3_TheGeneratedPagesOwnMessagesAreAccepted();
     Test_AM4_TheParserAndTheConversionAreBounded();
+
+    std::printf("\n== BP. Background game pause - policy, config, glob ==\n");
+    RunBgPausePolicyTests();
+    std::printf("\n== BS. Background game pause - suspender ==\n");
+    RunSuspenderTests();
+    std::printf("\n== BE. Background game pause - engine integration ==\n");
+    RunEnginePauseTests();
+    std::printf("\n== DM. Core 0 ISR/DPC detector ==\n");
+    RunDpcMonitorTests();
 
     std::printf("\n");
     std::printf("TOTAL %d PASSED %d FAILED %d\n", g_total, g_total - g_failed, g_failed);

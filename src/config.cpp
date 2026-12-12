@@ -476,6 +476,15 @@ bool ParseConfig(const std::wstring& text, Config& out, std::wstring* error) {
                 } else if (IEquals(key, std::wstring(L"poll_ms"))) {
                     int v = out.pollMs;
                     if (ParseIntW(value, v)) out.pollMs = v;
+                } else if (IEquals(key, std::wstring(L"pause_delay_ms"))) {
+                    int v = out.pauseDelayMs;
+                    if (ParseIntW(value, v)) out.pauseDelayMs = v;
+                } else if (IEquals(key, std::wstring(L"pause_minimize_wait_ms"))) {
+                    int v = out.pauseMinimizeWaitMs;
+                    if (ParseIntW(value, v)) out.pauseMinimizeWaitMs = v;
+                } else if (IEquals(key, std::wstring(L"dpc_warn_threshold_pct"))) {
+                    int v = out.dpcWarnThresholdPct;
+                    if (ParseIntW(value, v)) out.dpcWarnThresholdPct = v;
                 } else if (IEquals(key, std::wstring(L"notifications"))) {
                     ParseBoolW(value, out.notifications);
                 } else if (IEquals(key, std::wstring(L"paused"))) {
@@ -575,6 +584,16 @@ bool ParseConfig(const std::wstring& text, Config& out, std::wstring* error) {
                     if (ParseIntW(value, v)) p.autoPinSeconds = v;
                 } else if (IEquals(key, std::wstring(L"extreme_mode"))) {
                     ParseBoolW(value, p.extremeMode);
+                } else if (IEquals(key, std::wstring(L"pause_in_background"))) {
+                    ParseBoolW(value, p.pauseInBackground);
+                } else if (IEquals(key, std::wstring(L"pause_other_games"))) {
+                    ParseBoolW(value, p.pauseOthers);
+                } else if (IEquals(key, std::wstring(L"pause_minimize"))) {
+                    ParseBoolW(value, p.pauseMinimize);
+                } else if (IEquals(key, std::wstring(L"pause_lower_priority"))) {
+                    ParseBoolW(value, p.pauseLowerPriority);
+                } else if (IEquals(key, std::wstring(L"resume_on_fg_exit"))) {
+                    ParseBoolW(value, p.resumeOnFgExit);
                 } else if (IEquals(key, std::wstring(L"all_games"))) {
                     // RETIRED KEY, STILL PARSED ON PURPOSE. SerializeConfig no longer writes
                     // it, so this branch only ever fires for a file an older version wrote.
@@ -665,6 +684,9 @@ std::wstring SerializeConfig(const Config& c) {
     AppendKv(out, L"version", std::to_wstring(c.version));
     AppendKv(out, L"start_with_windows", BoolText(c.startWithWindows));
     AppendKv(out, L"poll_ms", std::to_wstring(c.pollMs));
+    AppendKv(out, L"pause_delay_ms", std::to_wstring(c.pauseDelayMs));
+    AppendKv(out, L"pause_minimize_wait_ms", std::to_wstring(c.pauseMinimizeWaitMs));
+    AppendKv(out, L"dpc_warn_threshold_pct", std::to_wstring(c.dpcWarnThresholdPct));
     AppendKv(out, L"notifications", BoolText(c.notifications));
     AppendKv(out, L"paused", BoolText(c.paused));
     AppendKv(out, L"vcache_original_start", std::to_wstring(c.vcacheOriginalStart));
@@ -715,6 +737,11 @@ std::wstring SerializeConfig(const Config& c) {
         // auto_pin_seconds is deliberately NOT written: it is a fixed internal debounce, not
         // a setting, and writing it would invite a hand-edit ValidateAndRepair silently undoes.
         AppendKv(out, L"extreme_mode", BoolText(p.extremeMode));
+        AppendKv(out, L"pause_in_background", BoolText(p.pauseInBackground));
+        AppendKv(out, L"pause_other_games", BoolText(p.pauseOthers));
+        AppendKv(out, L"pause_minimize", BoolText(p.pauseMinimize));
+        AppendKv(out, L"pause_lower_priority", BoolText(p.pauseLowerPriority));
+        AppendKv(out, L"resume_on_fg_exit", BoolText(p.resumeOnFgExit));
         // all_games is deliberately NOT written: the feature was retired in v0.5.4 and
         // ValidateAndRepair clears the flag on load, so writing it would re-create a setting
         // this build cannot honour. The key leaves the user's file on their first save.
@@ -785,6 +812,30 @@ std::vector<std::wstring> ValidateAndRepair(Config& c, const Topology& t) {
         c.pollMs = ClampInt(c.pollMs, 100, 2000);
         notes.push_back(L"Poll interval " + std::to_wstring(was) + L" ms is out of range; using "
                         + std::to_wstring(c.pollMs) + L" ms.");
+    }
+
+    // 1b. Background pause timings are independent from the polling cadence and have their
+    // own bounds so a hand-edited config cannot make the watcher wait for an unsafe duration.
+    if (c.pauseDelayMs < 0 || c.pauseDelayMs > 60000) {
+        const int was = c.pauseDelayMs;
+        c.pauseDelayMs = ClampInt(c.pauseDelayMs, 0, 60000);
+        notes.push_back(L"Background pause delay " + std::to_wstring(was)
+                        + L" ms is out of range; using " + std::to_wstring(c.pauseDelayMs)
+                        + L" ms.");
+    }
+    if (c.pauseMinimizeWaitMs < 0 || c.pauseMinimizeWaitMs > 2000) {
+        const int was = c.pauseMinimizeWaitMs;
+        c.pauseMinimizeWaitMs = ClampInt(c.pauseMinimizeWaitMs, 0, 2000);
+        notes.push_back(L"Background pause minimize wait " + std::to_wstring(was)
+                        + L" ms is out of range; using "
+                        + std::to_wstring(c.pauseMinimizeWaitMs) + L" ms.");
+    }
+    if (c.dpcWarnThresholdPct < 5 || c.dpcWarnThresholdPct > 95) {
+        const int was = c.dpcWarnThresholdPct;
+        c.dpcWarnThresholdPct = ClampInt(c.dpcWarnThresholdPct, 5, 95);
+        notes.push_back(L"Core 0 DPC warning threshold " + std::to_wstring(was) +
+                        L"% is out of range; using " +
+                        std::to_wstring(c.dpcWarnThresholdPct) + L"%.");
     }
 
     // 2. Masks: an empty id list can never be applied, so it is dropped rather than kept

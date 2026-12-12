@@ -25,6 +25,16 @@ std::wstring Join(const std::vector<std::wstring>& v, wchar_t sep);
 std::wstring BaseName(const std::wstring& path);     // "C:\a\b.exe" -> "b.exe"
 bool IEquals(const std::wstring& a, const std::wstring& b);
 bool ParseIntW(const std::wstring& s, int& out);
+
+// Case-insensitive wildcard match of the WHOLE of `text` against `pattern`: '*' matches any run
+// of characters including none, '?' matches exactly one character, everything else matches
+// itself case-insensitively (the same ordinal comparison IEquals makes). No escapes, no
+// character classes. An empty pattern matches only an empty text.
+//   GlobMatchI(L"NVIDIA Broadcast*.exe", L"nvidia broadcast 1.exe") == true
+//   GlobMatchI(L"NVIDIA Broadcast*.exe", L"NVIDIA Broadcaster.dll") == false
+// [M] 2026-12-03: NVIDIA Broadcast runs as "NVIDIA Broadcast 1.exe", so a heavy-list entry
+// "NVIDIA Broadcast.exe" silently matched nothing.
+bool GlobMatchI(const std::wstring& pattern, const std::wstring& text);
 bool ParseUlongW(const std::wstring& s, unsigned long& out);
 
 // ---- Files -----------------------------------------------------------------

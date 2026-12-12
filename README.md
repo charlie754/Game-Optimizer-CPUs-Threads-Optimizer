@@ -37,7 +37,7 @@ else, and clears every mask the moment the game exits.
   `https://goatcam.dagoat.io/banner/v1.signed` and, only when that signed file names them, to at
   most the two photo files it names. It sends no identifier, no cookies and no query string, but
   the server can see the connection's IP address, the time, a User-Agent made of the
-  app name and version (`GameOptimizer`, `0.6.1`) and the standard HTTPS/WinHTTP headers — in other words, that this app
+  app name and version (`GameOptimizer`, `0.7.0`) and the standard HTTPS/WinHTTP headers — in other words, that this app
   version had its Settings window open. The file is used only after its ECDSA P-256 signature
   verifies against a public key compiled into the app; unsigned, expired or older content is
   ignored. When the strip is shown, a check runs if at least 6 hours have passed since the last
@@ -109,7 +109,7 @@ These are examples, not a compatibility list — the app reads your machine's to
 - Core i9-13900K, i7-13700K, i5-13600K — Raptor Lake
 - Core i9-12900K, i7-12700K, i5-12600K — Alder Lake
 
- a hybrid generation is not a hybrid CPU.** Plenty of 12th–14th gen parts ship with zero E-cores and land in the single cache domain row instead: i5-12400, i3-12100, i3-12300, i3-13100, i3-14100, Pentium Gold G7400, Celeron G6900. Generation name tells you nothing.
+🔴 **Trap — a hybrid generation is not a hybrid CPU.** Plenty of 12th–14th gen parts ship with zero E-cores and land in the single cache domain row instead: i5-12400, i3-12100, i3-12300, i3-13100, i3-14100, Pentium Gold G7400, Celeron G6900. Generation name tells you nothing.
 
 **AMD asymmetric cache (X3D)**
 - Ryzen 9 9950X3D — measured directly on a 9950X3D: 96 MB of L3 on one chiplet, 32 MB on the other
@@ -118,9 +118,9 @@ These are examples, not a compatibility list — the app reads your machine's to
 
 Two chiplets, 3D V-Cache stacked on one of them. This is the layout the app exists for.
 
- — most X3D parts are not in this row.** Single-chiplet X3D CPUs have one cache domain and nothing to steer between: 9800X3D, 9850X3D, 7800X3D, 5800X3D, 5700X3D, 5600X3D. The X3D name says cache, not asymmetry.
+🔴 **Trap — most X3D parts are not in this row.** Single-chiplet X3D CPUs have one cache domain and nothing to steer between: 9800X3D, 9850X3D, 7800X3D, 5800X3D, 5700X3D, 5600X3D. The X3D name says cache, not asymmetry.
 
- — the 9950X3D2 Dual Edition is not here either.** V-Cache sits under both chiplets, 96 MB each, so it is Multi-CCD symmetric.
+🔴 **Trap — the 9950X3D2 Dual Edition is not here either.** V-Cache sits under both chiplets, 96 MB each, so it is Multi-CCD symmetric.
 
 **Multi-CCD symmetric**
 - Ryzen 9 9950X, 9900X, PRO 9965, PRO 9955, PRO 9945
@@ -148,13 +148,21 @@ using this on anything you care about.
 
 ## Anti-cheat has not been tested
 
-**No anti-cheat has been tested with this app by anyone, anywhere in this work. No game was
-running during any measurement.**
+**No anti-cheat has been tested with this app by anyone, anywhere in this work.**
 
-Game Optimizer requests the minimum access rights
-(`PROCESS_SET_LIMITED_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION`), never reads or writes
-game memory, and never injects anything — but that is a design intention, not a vendor
-assurance. BattlEye's FAQ notes they may **kick** (not ban) players for using third-party
+To place processes on CPU cores, Game Optimizer requests the minimum access rights
+(`PROCESS_SET_LIMITED_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION`). **Two features ask for
+more. Both are off until you tick them in a profile:**
+
+- **Extreme game mode** also asks for `PROCESS_SET_INFORMATION`, to change the priority of the game
+  and of your heavy apps.
+- **Background game pause** also asks for `PROCESS_SUSPEND_RESUME`, and `PROCESS_SET_INFORMATION`
+  for the priority, on the game it pauses. It suspends that game through `NtSuspendProcess`, a
+  Windows call Microsoft does not document.
+
+An anti-cheat has more reason to react to these, so leave both off for protected games. The app
+never reads or writes game memory and never injects anything — but that is a design intention, not
+a vendor assurance. BattlEye's FAQ notes they may **kick** (not ban) players for using third-party
 programs; that outcome cannot be prevented or detected by this app.
 
 Use it on anti-cheat-protected titles at your own risk.
@@ -395,6 +403,78 @@ an entry Game Optimizer made, and **if the NVIDIA driver has been removed, it wi
 assignment whose CUDA setting Game Optimizer changed** — it leaves both in place until the driver is
 back.
 
+### Extreme game mode
+
+Off by default, per profile. While the profile's game runs, every other program that Game Optimizer
+may touch is moved to the background mask. Since 0.7.0 it also does this, and undoes it when the
+game exits, when you untick it or when you pause or exit Game Optimizer:
+
+- raises the game's main process to **High** priority, if it was lower;
+- lowers your heavy apps and auto-pinned apps from High or Above normal to **Normal** priority;
+- moves the game off CPU core 0, until the game exits, once interrupts keep that core busy and its mask has cores to spare.
+
+If Game Optimizer crashes, changed priorities stay until those programs close.
+
+### Background game pause
+
+Two games open at once can both keep using the CPU and the GPU, even while you only look at one.
+Background game pause suspends every thread of one process of the game you are not playing, so that
+process uses no CPU time until it resumes. Game Optimizer picks that one process by a rule, from the
+running processes named in the profile's **Game** field; it does not check that the process it picks
+is the game itself. Tiny launcher stubs (two threads or fewer and under 64 MB), excluded programs,
+Game Optimizer's own processes and processes whose start time cannot be read are skipped; of the
+rest it takes the one with a window, then the one using the most memory, then the one with the most
+threads, then the lowest process ID. Other processes of that game, such as a launcher or a helper,
+keep running. The paused process keeps the memory it was using. Pausing does not change its CPU-set
+pins; the profile of the game in front decides those, as it does without a pause. Game Optimizer also tries to lower its priority to below normal while it is paused
+(`pause_lower_priority`, on by default) and sets it back when it resumes.
+
+It is off until you tick it, per profile, on the **Profiles** page, and press **Apply**:
+
+- On the game you **play**: **Pause other games while this one is in front**.
+- On the game you want **frozen while you play something else**: **Pause and minimize this game
+  while another game is in front**.
+
+With both ticked, and both profiles enabled, about 1.5 seconds after you switch to the first game
+(`pause_delay_ms` in `config.ini`, 0 to 60000), the second game's windows are minimized
+(`pause_minimize`, on by default) and, 0.15 seconds after they are down (`pause_minimize_wait_ms`, 0
+to 2000),
+the game is suspended, provided Game Optimizer has a process of the second game that it can
+safely pause (its tray row is not greyed). The 1.5 seconds count only while a game with **Pause other games while this one is in
+front** stays in front; the desktop or a browser coming to the front stops the count. Game
+Optimizer's own window does not. If Windows refuses to suspend the game (one that runs as administrator or is
+protected), a notice says so and the game keeps running. The same happens when its windows are
+not down within a second, for example during a loading screen; Game Optimizer then tries again
+every 30 seconds, up to three more times. Notices are a row in the tray menu; they also pop up if
+**Show notifications** is on in Settings.
+
+Switching back to the paused game, from the taskbar or with Alt-Tab, resumes it. While
+Windows is still bringing a game to the front, for up to 10 seconds after your click, nothing is
+paused automatically, so a game that is slow to answer is not frozen again halfway. (Up to 3 seconds
+when the switch did not come from the mouse, Alt, Tab or the Windows key, for example with a
+controller.) During that moment other paused games may wake briefly too. A paused game
+also resumes when you untick its box, disable or delete its profile, pause Game Optimizer from the
+tray, or Exit. A game that was paused automatically also resumes when the game that paused it
+closes and no other game with **Pause other games** ticked is in front (`resume_on_fg_exit`, on by
+default), when that game's **Pause other games** box is unticked, or when another game
+with an enabled profile, whose **Pause other games** box is not ticked, comes to the front. A game
+without a profile does not count. When it resumes because you switched to it or used the tray, its
+windows come back too; in the other cases it keeps running minimized. After you resume a game from the tray, it is
+not paused automatically again until you have switched to it once. If a resume fails, a notice
+says so: resume it from the tray, or end the game.
+
+The tray menu has a **Pause** row for each running game whose profile is enabled and has **Pause
+and minimize this game while another game is in front** ticked, and a **Resume** row for each
+paused game, 16 rows at most. A **Pause** row is greyed out, with the reason after the game's
+name, while that game is in front or Game Optimizer has no process of it that it can safely pause,
+for example after Windows refused to pause it. To try a refused game again, restart that game.
+
+**Use it on single-player games only.** Suspending an online game can disconnect you, and an
+anti-cheat can treat a suspended game as tampering and kick you. Some engines loop their audio for a
+moment when they freeze; save before you switch away. If Game Optimizer crashes or is ended from
+Task Manager while a game is paused, that game stays frozen until Game Optimizer starts again, which
+tries to resume it; if it stays frozen, end it in Task Manager.
+
 ### Upgrading from the "CoreDirector" builds
 
 The product was renamed. Two things move on first start of a renamed build, automatically and
@@ -488,10 +568,18 @@ Being specific here rather than implying more coverage than exists.
   because clearing is indiscriminate.
 - GPU Assignment, on one machine with an AMD integrated GPU, an NVIDIA RTX 4090 and an NVIDIA
   RTX 5090, on Windows 11. Other GPU mixes are covered by unit tests only.
+- Background game pause, on the same machine, with stand-in game windows built from the
+  repository (a harness that switches between them and checks that the one behind is suspended
+  and comes back), plus unit tests. One window test, that a game in front without **Pause other
+  games** pauses nothing, was skipped because Windows would not bring its window to the front;
+  unit tests cover the same rule. With real games, on a test build: one game paused behind another
+  three times and came back, twice on switching to it and once when the front game closed. The last
+  change before the release, the longer wait for a slow game, came after that and is checked with
+  stand-in games and a simulated switch only; the full switching harness was last run before it.
 
 **Not tested by anyone, anywhere in this work:**
 
-- **Any anti-cheat.** No game was running during any measurement. The full warning is its own
+- **Any anti-cheat.** Nobody has checked how one reacts to this app. The full warning is its own
   section above: [Anti-cheat has not been tested](#anti-cheat-has-not-been-tested).
 - Intel hybrid, symmetric dual-CCD, single-CCD, and machines with more than 64 logical
   processors. Those code paths exist and are covered by synthetic unit tests only.

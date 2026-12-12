@@ -32,7 +32,7 @@ namespace cd {
 // directory - dwm.exe among them, which is the desktop compositor. Pinning the compositor to a
 // 2 GB integrated GPU is not "isolating a background app", and the bulk action swept it anyway.
 // Such rows stay VISIBLE and stay SELECTABLE by hand - operator ruling, "all app should be an
-// option for user" - but "Auto assign GPU for Gaming" never ticks them.
+// option for user" - but "Auto-assign GPU for gaming" never ticks them.
 inline bool IsWindowsImagePath(const std::wstring& path) {
     const std::wstring low = ToLower(path);
     // "x:\windows\" - drive letter, colon, then exactly the Windows folder.

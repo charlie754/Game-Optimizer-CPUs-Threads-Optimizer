@@ -65,7 +65,11 @@ inline std::wstring Page2VCacheText(const EnvironmentInfo& env,
              L"second, independent influence on where your game runs. It is not Windows Game Mode, and "
              L"turning Game Mode off does not stop it. If the CPU Core Map shows a parked CCD, this is the "
              L"likeliest reason.\r\n\r\n"
-             L"Game Optimizer does not stop, start or configure it.";
+             // Not "does not stop it": the environment warning shows this text with a "Stop AMD
+             // 3D V-Cache optimizer" button under it, offered on exactly this condition (the
+             // agent running), so that sentence contradicted the button every time it was shown
+             // (the warning's first capture, 2026-12-07). Test S1b pins it.
+             L"Game Optimizer does not start or configure it, and stops it only when you ask.";
     } else if (env.amdVCacheServiceState == AmdVCacheServiceState::NotDeterminable) {
         // The agent was not seen AND the service could not be read, so we genuinely do not know.
         // Not seeing a process is weaker evidence than seeing one: it can also mean the snapshot

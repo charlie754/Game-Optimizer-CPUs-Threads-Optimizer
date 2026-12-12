@@ -90,7 +90,7 @@ inline bool IsMainGpuPin(const GpuRow& r, const std::wstring& gameKey) {
     return !gameKey.empty() && (r.assignedKey == gameKey || (r.assignedKey.empty() && r.lostKey == gameKey));
 }
 
-// THE "Auto assign GPU for Gaming" BULK ACTION.
+// THE "Auto-assign GPU for gaming" BULK ACTION.
 // Select every row that SHOULD be moved to the background GPU, and return a new vector with
 // `selected` set accordingly. RULES, in order:
 //   - If backgroundKey is empty, select nothing (we do not know where to put things).
@@ -316,8 +316,9 @@ inline std::vector<OrphanedAssignment> FindOrphanedAssignments(
 // THE GPU ASSIGNMENT TAB'S STATUS LINE, while a background GPU is the picker's target.
 // Returns L"" when there is nothing to say. Otherwise a single sentence naming how many apps
 // could move or how many lost their assignment, e.g. L"7 background apps can be moved to the GPU
-// chosen above." or L"1 app lost its GPU assignment after an update - tick it and Apply to put it
-// on the GPU chosen above." Singular/plural must both read correctly. Returns empty when gpuCount < 2.
+// chosen above." or L"1 app lost its GPU assignment after an update. It is listed first, marked in
+// amber - tick it and Assign to put it on the GPU chosen above." Singular/plural must both read
+// correctly. Returns empty when gpuCount < 2.
 //
 // A LOST ASSIGNMENT OUTRANKS AN OPPORTUNITY. When driftedApps > 0 the line reports that
 // instead, because it is a defect the user cannot otherwise discover - they would never
@@ -342,12 +343,17 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
         // that path has no entry at all - so there is nothing for a restart to reapply. It was
         // caught in the Isolate GPU window's own screenshot, sitting above the one button that
         // actually fixes it. The fix is to assign the live path again, and restart after that.
+        //
+        // W2-G, 2026-12-06: it also says WHERE those rows are - gpuwindow.cpp lists them first and draws their GPU column
+        // in amber (pal.warn) - and it names the card's button by its caption, "Assign" (it was "Apply", which Settings'
+        // own footer also says, directly below the card). One space between the two sentences.
         const wchar_t* pron = (driftedApps == 1) ? L"it" : L"them";
+        const wchar_t* subject = (driftedApps == 1) ? L"It is" : L"They are";
         wchar_t buf[256];
         int n = swprintf_s(buf, sizeof(buf) / sizeof(buf[0]),
-                          L"%zu %s %s GPU assignment after an update - tick %s and Apply to "
-                          L"put %s on the GPU chosen above.",
-                          driftedApps, appWord.c_str(), actionWord.c_str(), pron, pron);
+                          L"%zu %s %s GPU assignment after an update. %s listed first, marked in amber - tick %s "
+                          L"and Assign to put %s on the GPU chosen above.",
+                          driftedApps, appWord.c_str(), actionWord.c_str(), subject, pron, pron);
         if (n < 0) {
             return L"";
         }
@@ -374,12 +380,13 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
 
 // The status line while the MAIN GPU is the picker's target, shown instead of the movable-count sentence.
 //
-// Founder decision, v0.5.6: with the main GPU chosen, "Auto assign GPU for Gaming" is disabled AND the status
+// Founder decision, v0.5.6: with the main GPU chosen, "Auto-assign GPU for gaming" is disabled AND the status
 // line says why - a greyed button with no reason reads as a broken one. The count sentence above would be false
 // here, and AH5d and AI2a pin its "background" wording for a background target, so this is a separate string.
+// W2-G, 2026-12-06: the button's caption exactly, and the card's own "Assign" (was "Apply").
 inline std::wstring FormatMainGpuStatusLine() {
-    return L"Auto assign GPU for Gaming is off while the main GPU is chosen - it only moves background apps off "
-           L"that GPU. Tick applications and Apply to put them on the main GPU.";
+    return L"Auto-assign GPU for gaming is off while the main GPU is chosen - it only moves background apps off "
+           L"that GPU. Tick applications and Assign to put them on the main GPU.";
 }
 
 // AN APPLICATION WITH NO GPU VALUE OF ITS OWN, ANOTHER VERSION OF WHICH MAY HOLD A MAIN-GPU PIN: an entry of `reg`
@@ -410,7 +417,7 @@ inline bool AnotherVersionMayHoldMainGpuPin(const GpuRow& r, const std::vector<s
     return false;
 }
 
-// ---- When "Auto assign GPU for Gaming" may tick at all ------------------------------------------------------------
+// ---- When "Auto-assign GPU for gaming" may tick at all ------------------------------------------------------------
 //
 // Not while the main GPU is the target (founder decision, v0.5.6 - SelectForBackground refuses that too), and not while
 // Windows' GPU preferences could not all be read.
@@ -500,7 +507,7 @@ inline size_t SelectAllPendingCount(const std::vector<GpuRow>& rows, const std::
 // assign is grey, said beside it, as FormatMainGpuStatusLine says it for the main GPU. Wording fixed by the Council
 // round 2 fix spec, v0.5.6; AJ45 pins it.
 inline std::wstring FormatIncompleteScanStatusLine() {
-    return L"Auto assign GPU for Gaming is off because Windows' GPU settings could not all be read, so an application "
+    return L"Auto-assign GPU for gaming is off because Windows' GPU settings could not all be read, so an application "
            L"pinned to the main GPU might not be recognised. Tick applications by hand to change them.";
 }
 
@@ -520,7 +527,7 @@ inline std::wstring FormatIncompleteScanStatusLine() {
 inline std::wstring FormatRunProgressLine(bool removing, size_t at, size_t total, bool cudaHalf) {
     std::wstring line = (removing ? std::wstring(L"Removing ") : std::wstring(L"Assigning ")) + std::to_wstring(at) +
                         L" of " + std::to_wstring(total) + L".";
-    if (cudaHalf) line += L"  NVIDIA's settings are saved once for each application, so this takes a moment.";
+    if (cudaHalf) line += L" NVIDIA's settings are saved once for each application, so this takes a moment.";
     return line;
 }
 
@@ -538,10 +545,11 @@ inline std::wstring FormatRunProgressLine(bool removing, size_t at, size_t total
 inline std::wstring FormatNothingToMoveLine(size_t mainGpuPins, size_t possiblePins = 0) {
     if (possiblePins != 0)
         return L"Some applications were left unticked because another version's GPU setting could not be read. "
-               L"Auto assign also leaves main-GPU pins alone. Review the applications and tick them by hand to change them.";
+               L"Auto-assign GPU for gaming also leaves main-GPU pins alone. Review the applications and tick them by hand "
+               L"to change them.";
     if (mainGpuPins == 0) return L"Every application that can be moved is already assigned to that GPU.";
-    return L"Every application that can be moved is already assigned to that GPU or pinned to the main GPU. Auto assign "
-           L"GPU for Gaming leaves applications pinned to the main GPU where they are.";
+    return L"Every application that can be moved is already assigned to that GPU or pinned to the main GPU. Auto-assign "
+           L"GPU for gaming leaves applications pinned to the main GPU where they are.";
 }
 
 // THE STATUS LINE WHEN APPLICATIONS LOST THEIR ASSIGNMENT AND NO GPU IS THE PICKER'S TARGET - adapters that could not be

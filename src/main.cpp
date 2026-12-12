@@ -35,6 +35,7 @@
 #include "mask_merge.h"
 #include "mask_edit.h"
 #include "procwatch.h"
+#include "suspender.h"
 #include "applier.h"
 #include "util.h"
 #include "theme.h"
@@ -74,6 +75,7 @@ bool         g_topoOk          = false;
 std::wstring g_topoError;
 UINT         g_msgShowSettings = 0;
 bool         g_engineStarted   = false;
+unsigned     g_lastPauseNoticeSeq = 0;
 
 // ---- Status ----------------------------------------------------------------
 // With no usable topology the engine is never started, so it has no opinion to report.
@@ -712,16 +714,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // LOWORD is correct for the versioned packing too, so this survives either.
         const UINT ev = static_cast<UINT>(LOWORD(lp));
         if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
-            TrayShowMenu(hwnd, CurrentStatus(), GetStartWithWindows());
+            TrayShowMenu(hwnd, g_topoOk ? g_engine.GetTrayStatus() : CurrentStatus(),
+                         GetStartWithWindows());
         } else if (ev == WM_LBUTTONDBLCLK) {
             OpenSettings(hwnd);
         }
         return 0;
     }
 
-    case WM_APP_STATUS:
-        TrayUpdate(CurrentStatus());
+    case WM_APP_STATUS: {
+        const EngineStatus status = CurrentStatus();
+        TrayUpdate(status);
+        if (status.pauseNoticeSeq != g_lastPauseNoticeSeq) {
+            if (!status.pauseNotice.empty() && g_cfg.notifications) {
+                TrayNotify(kAppTitle, status.pauseNotice);
+            }
+            g_lastPauseNoticeSeq = status.pauseNoticeSeq;
+        }
         return 0;
+    }
 
     // The detector found something that looks like a game. lParam is a heap DetectedGame
     // this handler owns; the decision itself is MaybePromptForGame's, on this thread,
@@ -760,8 +771,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_COMMAND:
-        switch (LOWORD(wp)) {
+    case WM_COMMAND: {
+        const UINT command = LOWORD(wp);
+        if (IsTrayPauseCommand(command)) {
+            const std::wstring profile = TrayPauseProfileForCommand(command);
+            if (!profile.empty()) g_engine.RequestPauseToggle(profile);
+            return 0;
+        }
+        switch (command) {
         case IDM_STATUS:
             return 0;                       // disabled; never actually dispatched
 
@@ -813,6 +830,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         break;
+    }
 
     case WM_QUERYENDSESSION:
         // Clear now. Once WM_ENDSESSION arrives the process can be terminated at any
@@ -892,6 +910,11 @@ void LoadEverything(bool& outTopologyChanged, size_t& outPreservedCustomMasks) {
     if (recovered > 0) {
         LogLine(L"[main] journal recovery cleared %d process(es) from a previous run",
                 recovered);
+    }
+    const int suspendedRecovered = RecoverSuspendedFromJournal();
+    if (suspendedRecovered > 0) {
+        LogLine(L"[main] suspended journal recovery resumed %d process(es)",
+                suspendedRecovered);
     }
 
     const std::wstring cfgPath = GetConfigPath();

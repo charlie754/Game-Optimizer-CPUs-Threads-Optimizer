@@ -16,7 +16,9 @@
 // scaling themselves.
 
 #include "theme.h"
+#include "theme_geom.h"
 
+#include <commctrl.h>
 #include <cmath>
 #include <new>
 #include <vector>
@@ -287,6 +289,34 @@ void StrokeRoundRect(HDC dc, const RECT& rc, int radius, COLORREF colour) {
     DeleteObject(pen);
 }
 
+void DrawStatusDotFallback(HDC dc, int cx, int cy, int r, COLORREF colour) {
+    HPEN pen = CreatePen(PS_SOLID, 1, colour);
+    HBRUSH brush = CreateSolidBrush(colour);
+    if (pen == nullptr || brush == nullptr) {
+        if (pen != nullptr) DeleteObject(pen);
+        if (brush != nullptr) DeleteObject(brush);
+        return;
+    }
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    if (oldPen == nullptr || oldPen == HGDI_ERROR) {
+        DeleteObject(brush);
+        DeleteObject(pen);
+        return;
+    }
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    if (oldBrush == nullptr || oldBrush == HGDI_ERROR) {
+        SelectObject(dc, oldPen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+        return;
+    }
+    Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldPen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+}
+
 }  // namespace
 
 // ===========================================================================
@@ -460,24 +490,81 @@ void DrawPill(HDC dc, const RECT& rc, const std::wstring& text, int dpi,
              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
+COLORREF PillTextOn(COLORREF fill) {
+    const Palette& p = P();
+    return ContrastRatio(p.appBg, fill) >= ContrastRatio(p.textOnAccent, fill)
+               ? p.appBg : p.textOnAccent;
+}
+
 void DrawStatusDot(HDC dc, int cx, int cy, int radius, COLORREF colour) {
     if (dc == nullptr) return;
     const int r = IMax(1, radius);
 
-    HPEN   pen   = CreatePen(PS_SOLID, 1, colour);
-    HBRUSH brush = CreateSolidBrush(colour);
-    if (pen == nullptr || brush == nullptr) {
-        if (pen   != nullptr) DeleteObject(pen);
-        if (brush != nullptr) DeleteObject(brush);
+    const int side = 2 * r + 3;
+    const int left = cx - r - 1;
+    const int top = cy - r - 1;
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = side;
+    bi.bmiHeader.biHeight = -side;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bitmap == nullptr || bits == nullptr) {
+        if (bitmap != nullptr) DeleteObject(bitmap);
+        DrawStatusDotFallback(dc, cx, cy, r, colour);
         return;
     }
-    HGDIOBJ oldPen   = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, brush);
-    Ellipse(dc, cx - r, cy - r, cx + r + 1, cy + r + 1);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(brush);
-    DeleteObject(pen);
+
+    HDC bitmapDc = CreateCompatibleDC(dc);
+    if (bitmapDc == nullptr) {
+        DeleteObject(bitmap);
+        DrawStatusDotFallback(dc, cx, cy, r, colour);
+        return;
+    }
+
+    HGDIOBJ oldBitmap = SelectObject(bitmapDc, bitmap);
+    if (oldBitmap == nullptr || oldBitmap == HGDI_ERROR) {
+        DeleteDC(bitmapDc);
+        DeleteObject(bitmap);
+        DrawStatusDotFallback(dc, cx, cy, r, colour);
+        return;
+    }
+
+    DWORD* pixels = static_cast<DWORD*>(bits);
+    const double circleRadius = static_cast<double>(r) + 0.5;
+    const double circleCx = static_cast<double>(cx) + 0.5;
+    const double circleCy = static_cast<double>(cy) + 0.5;
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const double coverage = CircleCoverage(static_cast<double>(left + x),
+                                                    static_cast<double>(top + y),
+                                                    circleCx, circleCy, circleRadius);
+            const BYTE alpha = static_cast<BYTE>(std::lround(255.0 * coverage));
+            const BYTE blue = static_cast<BYTE>((static_cast<unsigned int>(GetBValue(colour)) *
+                                                  alpha + 127u) / 255u);
+            const BYTE green = static_cast<BYTE>((static_cast<unsigned int>(GetGValue(colour)) *
+                                                   alpha + 127u) / 255u);
+            const BYTE red = static_cast<BYTE>((static_cast<unsigned int>(GetRValue(colour)) *
+                                                 alpha + 127u) / 255u);
+            pixels[y * side + x] = static_cast<DWORD>(blue) |
+                                   (static_cast<DWORD>(green) << 8) |
+                                   (static_cast<DWORD>(red) << 16) |
+                                   (static_cast<DWORD>(alpha) << 24);
+        }
+    }
+
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    const BOOL blended = AlphaBlend(dc, left, top, side, side,
+                                    bitmapDc, 0, 0, side, side, blend);
+    SelectObject(bitmapDc, oldBitmap);
+    DeleteDC(bitmapDc);
+    DeleteObject(bitmap);
+    if (!blended) DrawStatusDotFallback(dc, cx, cy, r, colour);
 }
 
 void DrawRingGauge(HDC dc, const RECT& rc, double pct, int dpi,
@@ -688,9 +775,15 @@ BOOL DrawButton(const DRAWITEMSTRUCT* di, ButtonKind kind, int dpi) {
     }
 
     if (disabled) {
-        fill   = Blend(fill, p.appBg, 0.55);
-        border = Blend(border, p.appBg, 0.55);
-        text   = p.textDim;
+        if (hasFill) {
+            // The enabled Secondary button's surface and border, so a disabled button is never
+            // outlined more strongly than an enabled one (Council round 1); only the caption dims.
+            fill   = p.cardBgAlt;
+            border = p.border;
+            text   = Blend(p.textDim, p.textSecondary, 0.5);
+        } else {
+            text = p.textDim;
+        }
     }
 
     const int radius = Dp(metric::kButtonRadius, dpi);
@@ -842,11 +935,11 @@ BOOL DrawCheckBox(const DRAWITEMSTRUCT* di, bool checked, int dpi) {
     if (box.right > rc.right) box.right = rc.right;
 
     COLORREF fill   = checked ? p.accent : p.inputBg;
-    COLORREF border = checked ? p.accent : p.borderStrong;
+    COLORREF border = checked ? p.accent : p.textDim;
     COLORREF tick   = p.textOnAccent;
     if (disabled) {
         fill   = Blend(fill, p.appBg, 0.55);
-        border = Blend(border, p.appBg, 0.55);
+        border = Blend(checked ? p.accent : p.borderStrong, p.appBg, 0.55);
         tick   = Blend(tick, fill, 0.45);
     }
     DrawRoundRect(di->hDC, box, Dp(3, dpi), fill, border);
@@ -880,30 +973,335 @@ BOOL DrawCheckBox(const DRAWITEMSTRUCT* di, bool checked, int dpi) {
     t.left = box.right + Dp(8, dpi);
     if (t.left > t.right) t.left = t.right;
     const std::wstring caption = WindowText(di->hwndItem);
+    SIZE captionSize = {};
     if (!caption.empty()) {
+        captionSize = MeasureText(di->hDC, caption, Font::UiBody, dpi);
         DrawText(di->hDC, t, caption, Font::UiBody, dpi,
                  disabled ? p.textDim : p.textPrimary,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
 
     if (focused && !disabled) {
-        RECT fr = rc;
-        const int inset = Dp(metric::kFocusInset, dpi);
-        InflateRect(&fr, -inset, -inset);
-        StrokeRoundRect(di->hDC, fr, IMax(0, Dp(metric::kButtonRadius, dpi) - inset),
-                        p.borderStrong);
+        RECT captionRect = t;
+        captionRect.right = captionRect.left + captionSize.cx;
+        captionRect.top = rc.top + ((rc.bottom - rc.top) - captionSize.cy) / 2;
+        captionRect.bottom = captionRect.top + captionSize.cy;
+        if (captionSize.cx > 0 && captionSize.cy > 0) {
+            RECT fr = captionRect;
+            InflateRect(&fr, Dp(4, dpi), Dp(2, dpi));
+            RECT clipped;
+            if (IntersectRect(&clipped, &fr, &rc)) {
+                const int minLeft = box.right + Dp(4, dpi);
+                if (clipped.left < minLeft) clipped.left = minLeft;
+                if (clipped.right >= clipped.left) {
+                    StrokeRoundRect(di->hDC, clipped, Dp(3, dpi), p.borderStrong);
+                }
+            }
+        }
     }
     return TRUE;
 }
 
-void OverdrawComboFrame(HDC parentDc, const RECT& comboRectInParent, int dpi, bool focused) {
-    if (parentDc == nullptr) return;
-    const RECT rc = comboRectInParent;
-    if (rc.right - rc.left < 2 || rc.bottom - rc.top < 2) return;
+bool ApplyDarkScrollbars(HWND h) {
+    if (h == nullptr) return false;
+    typedef HRESULT(WINAPI * SetWindowThemeFn)(HWND, LPCWSTR, LPCWSTR);
+    static SetWindowThemeFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        HMODULE m = LoadLibraryW(L"uxtheme.dll");
+        if (m != nullptr) {
+            fn = reinterpret_cast<SetWindowThemeFn>(
+                reinterpret_cast<void*>(GetProcAddress(m, "SetWindowTheme")));
+        }
+    }
+    if (fn == nullptr) return false;
+    return fn(h, L"DarkMode_Explorer", nullptr) == S_OK;
+}
 
-    // Outline only - a NULL_BRUSH, so the combo's own item text and the system's drop-down
-    // button keep showing through and only the light 1px edge is replaced.
-    StrokeRoundRect(parentDc, rc, Dp(4, dpi), focused ? P().accent : P().border);
+void PaintComboChrome(HDC dc, const RECT& client, int dpi, const std::wstring& text,
+                      HFONT font, bool focused, bool disabled, bool dropped,
+                      COLORREF surface) {
+    if (dc == nullptr || client.right <= client.left || client.bottom <= client.top) return;
+
+    const Palette& p = P();
+    HBRUSH surfaceBrush = CachedBrush(surface);
+    if (surfaceBrush != nullptr) FillRect(dc, &client, surfaceBrush);
+    DrawRoundRect(dc, client, Dp(6, dpi), p.inputBg,
+                  (focused || dropped) ? p.accent : p.borderStrong);
+
+    const int chevronWidth = Dp(8, dpi);
+    const int chevronHeight = Dp(4, dpi);
+    const int chevronRight = client.right - Dp(12, dpi);
+    const int chevronLeft = chevronRight - chevronWidth;
+    const int textGap = Dp(8, dpi);
+    RECT textRect = client;
+    textRect.left += Dp(10, dpi);
+    textRect.right = chevronLeft - textGap;
+    if (textRect.right < textRect.left) textRect.right = textRect.left;
+
+    HFONT useFont = font != nullptr ? font : GetFont(Font::UiBody, dpi);
+    HGDIOBJ oldFont = nullptr;
+    if (useFont != nullptr) oldFont = SelectObject(dc, useFont);
+    if (oldFont != nullptr && oldFont != HGDI_ERROR) {
+        const int oldMode = SetBkMode(dc, TRANSPARENT);
+        const COLORREF oldColour = SetTextColor(dc, disabled ? p.textDim : p.textPrimary);
+        ::DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &textRect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SetTextColor(dc, oldColour);
+        SetBkMode(dc, oldMode);
+        SelectObject(dc, oldFont);
+    }
+
+    HPEN pen = CreatePen(PS_SOLID, IMax(1, MulDiv(3, dpi, 192)),
+                         disabled ? p.textDim : p.textSecondary);
+    if (pen != nullptr) {
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        if (oldPen != nullptr && oldPen != HGDI_ERROR) {
+            const int centreY = (client.top + client.bottom) / 2;
+            const int chevronTop = centreY - chevronHeight / 2;
+            const int chevronMid = chevronLeft + chevronWidth / 2;
+            MoveToEx(dc, chevronLeft, chevronTop, nullptr);
+            LineTo(dc, chevronMid, chevronTop + chevronHeight);
+            LineTo(dc, chevronRight, chevronTop);
+            SelectObject(dc, oldPen);
+        }
+        DeleteObject(pen);
+    }
+}
+
+namespace {
+
+constexpr UINT_PTR kComboChromeSubclassId = 0x5743;
+
+std::wstring ComboSelectionText(HWND combo) {
+    const LRESULT index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (index == CB_ERR) return std::wstring();
+    const LRESULT length = SendMessageW(combo, CB_GETLBTEXTLEN,
+                                        static_cast<WPARAM>(index), 0);
+    if (length <= 0) return std::wstring();
+    std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
+    const LRESULT got = SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(index),
+                                     reinterpret_cast<LPARAM>(&buffer[0]));
+    if (got == CB_ERR || got <= 0) return std::wstring();
+    return std::wstring(&buffer[0], static_cast<size_t>(got));
+}
+
+void PaintComboClient(HWND combo, HDC dc, DWORD_PTR ref) {
+    RECT client;
+    if (dc == nullptr || !GetClientRect(combo, &client)) return;
+    const bool focused = GetFocus() == combo;
+    const bool disabled = !IsWindowEnabled(combo);
+    const bool dropped = SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0;
+    const HFONT font = reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0));
+    PaintComboChrome(dc, client, DpiOfWindow(combo), ComboSelectionText(combo), font,
+                     focused, disabled, dropped, static_cast<COLORREF>(ref));
+}
+
+LRESULT CALLBACK ComboChromeProc(HWND combo, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                 DWORD_PTR ref) {
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(combo, &ps);
+        if (dc != nullptr) PaintComboClient(combo, dc, ref);
+        EndPaint(combo, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        PaintComboClient(combo, reinterpret_cast<HDC>(wp), ref);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_ENABLE:
+    case CB_SETCURSEL:
+    case WM_SETTEXT:
+    case CB_RESETCONTENT:
+    case CB_DELETESTRING:
+    case CB_SELECTSTRING:
+    // Every input that can open, close or change a closed combo (Council round 1): the wheel,
+    // Alt+Down, a typed letter, a press, and losing the mouse capture when the list closes.
+    case WM_MOUSEWHEEL:
+    case WM_SYSKEYDOWN:
+    case WM_CHAR:
+    case WM_LBUTTONDOWN:
+    case WM_CAPTURECHANGED:
+    case WM_LBUTTONUP:
+    case WM_KEYDOWN:
+    // A mouse pick in the dropped list reaches the combo as WM_COMMAND (LBN_SELCHANGE from its
+    // own list box), before the combo tells its parent CBN_SELCHANGE.
+    case WM_COMMAND: {
+        const LRESULT result = DefSubclassProc(combo, msg, wp, lp);
+        InvalidateRect(combo, nullptr, FALSE);
+        return result;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(combo, ComboChromeProc, id);
+        break;
+    default:
+        break;
+    }
+    return DefSubclassProc(combo, msg, wp, lp);
+}
+
+}  // namespace
+
+void InstallComboChrome(HWND combo, COLORREF surface) {
+    if (combo == nullptr) return;
+    SetWindowSubclass(combo, ComboChromeProc, kComboChromeSubclassId,
+                      static_cast<DWORD_PTR>(surface));
+
+    COMBOBOXINFO info;
+    ZeroMemory(&info, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (GetComboBoxInfo(combo, &info) && info.hwndList != nullptr) {
+        ApplyDarkScrollbars(info.hwndList);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dark header for a report-mode ListView. The header is a child of the LIST VIEW and sends its
+// NM_CUSTOMDRAW there, never to the dialog, and no colour message reaches it, so the list view
+// is subclassed purely to catch that one notification. Moved here from the Settings picker
+// (visual gate round 6, 2026-12-06): the First Run wizard handled the header in its own
+// WM_NOTIFY, which the header never reaches, so its header stayed light.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr UINT_PTR kDarkListHeaderSubclassId = 3;
+
+void FillFlat(HDC dc, const RECT& rc, COLORREF colour) {
+    HBRUSH b = CachedBrush(colour);
+    if (b != nullptr) FillRect(dc, &rc, b);
+}
+
+void DrawDarkHeaderItem(HWND hHdr, const NMCUSTOMDRAW* cd, int dpi) {
+    if (!hHdr || !cd || !cd->hdc) return;
+    const RECT rc = cd->rc;
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+
+    const Palette& p = P();
+    const bool pressed = (cd->uItemState & CDIS_SELECTED) != 0;
+    const bool hot     = (cd->uItemState & CDIS_HOT) != 0;
+    FillFlat(cd->hdc, rc, pressed ? p.border : (hot ? p.borderStrong : p.cardBgAlt));
+
+    // A hairline on the right edge so the columns still read as columns once the system's
+    // own divider is gone with the default drawing.
+    const int inset = Dp(6, dpi);
+    if (rc.bottom - rc.top > 2 * inset) {
+        RECT d = { rc.right - 1, rc.top + inset, rc.right, rc.bottom - inset };
+        FillFlat(cd->hdc, d, p.border);
+    }
+
+    wchar_t buf[128];
+    buf[0] = L'\0';
+    HDITEMW hi;
+    ZeroMemory(&hi, sizeof(hi));
+    hi.mask = HDI_TEXT | HDI_FORMAT;
+    hi.pszText = buf;
+    hi.cchTextMax = 128;
+    UINT fmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+    if (Header_GetItem(hHdr, static_cast<int>(cd->dwItemSpec), &hi)) {
+        const int just = hi.fmt & HDF_JUSTIFYMASK;
+        if (just == HDF_RIGHT) fmt |= DT_RIGHT;
+        else if (just == HDF_CENTER) fmt |= DT_CENTER;
+    }
+    if (buf[0] == L'\0') return;
+
+    const int pad = Dp(6, dpi);
+    RECT tr = rc;
+    tr.left += pad;
+    tr.right -= pad;
+    if (tr.right <= tr.left) return;
+    const int saved = SaveDC(cd->hdc);
+    HFONT f = reinterpret_cast<HFONT>(SendMessageW(hHdr, WM_GETFONT, 0, 0));
+    if (f) SelectObject(cd->hdc, f);
+    SetBkMode(cd->hdc, TRANSPARENT);
+    SetTextColor(cd->hdc, p.textSecondary);
+    DrawTextW(cd->hdc, buf, -1, &tr, fmt);
+    if (saved) RestoreDC(cd->hdc, saved);
+}
+
+// Subclass on the LIST VIEW. Its only job is the header's NM_CUSTOMDRAW; every other message
+// goes to DefSubclassProc untouched.
+LRESULT CALLBACK DarkListHeaderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                DWORD_PTR ref) {
+    (void)ref;
+    if (msg == WM_NOTIFY) {
+        const NMHDR* nh = reinterpret_cast<const NMHDR*>(lp);
+        HWND hHdr = ListView_GetHeader(h);
+        if (nh && hHdr && nh->hwndFrom == hHdr && nh->code == NM_CUSTOMDRAW) {
+            const NMCUSTOMDRAW* cd = reinterpret_cast<const NMCUSTOMDRAW*>(lp);
+            const Palette& p = P();
+            RECT client;
+            GetClientRect(hHdr, &client);
+            switch (cd->dwDrawStage) {
+                case CDDS_PREPAINT:
+                    // The band to the RIGHT of the last column belongs to no item, so no
+                    // item-level draw can ever reach it. The whole control is painted first
+                    // and the items then paint over their own share.
+                    if (cd->hdc) FillFlat(cd->hdc, client, p.cardBgAlt);
+                    return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+                case CDDS_ITEMPREPAINT:
+                    DrawDarkHeaderItem(hHdr, cd, DpiOfWindow(h));
+                    return CDRF_SKIPDEFAULT;
+                case CDDS_POSTPAINT: {
+                    if (!cd->hdc) return CDRF_DODEFAULT;
+                    // Re-cover the right-hand band AFTER the items, because the default
+                    // painting of that area happens between the two stages, and lay a 1px
+                    // rule under the whole strip.
+                    const int n = Header_GetItemCount(hHdr);
+                    RECT last = { 0, 0, 0, 0 };
+                    if (n > 0 && Header_GetItemRect(hHdr, n - 1, &last) &&
+                        last.right < client.right) {
+                        RECT gap = { last.right, client.top, client.right, client.bottom };
+                        FillFlat(cd->hdc, gap, p.cardBgAlt);
+                    }
+                    RECT rule = { client.left, client.bottom - 1, client.right,
+                                  client.bottom };
+                    FillFlat(cd->hdc, rule, p.border);
+                    return CDRF_DODEFAULT;
+                }
+                default:
+                    return CDRF_DODEFAULT;
+            }
+        }
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, DarkListHeaderProc, id);
+    return DefSubclassProc(h, msg, wp, lp);
+}
+}  // namespace
+
+void InstallDarkListHeader(HWND list) {
+    if (list == nullptr) return;
+    SetWindowSubclass(list, DarkListHeaderProc, kDarkListHeaderSubclassId, 0);
+}
+
+// Judged at the EDIT's current wrap width, and only ever flipped: text that fits beside a
+// shown bar fits without it, so the bar goes; text that does not fit without a bar cannot fit
+// with one, so the bar comes. Text that overflows beside the bar but would just fit without it
+// keeps a working bar - the conservative side. An EDIT's lines are tmHeight apart.
+void FitEditScrollbar(HWND edit) {
+    if (edit == nullptr || !IsWindow(edit)) return;
+    const bool shown = (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL) != 0;
+    const LRESULT lines = SendMessageW(edit, EM_GETLINECOUNT, 0, 0);
+    RECT fr = { 0, 0, 0, 0 };
+    SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&fr));
+    int lineH = 0;
+    if (HDC dc = GetDC(edit)) {
+        HFONT font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+        HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+        TEXTMETRICW tm;
+        ZeroMemory(&tm, sizeof(tm));
+        if (GetTextMetricsW(dc, &tm)) lineH = static_cast<int>(tm.tmHeight);
+        if (old && old != HGDI_ERROR) SelectObject(dc, old);
+        ReleaseDC(edit, dc);
+    }
+    if (lineH <= 0 || lines <= 0) return;   // nothing measurable: leave the bar as it is
+    const bool fits = static_cast<long long>(lines) * lineH <= (fr.bottom - fr.top);
+    if (shown && fits) ShowScrollBar(edit, SB_VERT, FALSE);
+    else if (!shown && !fits) ShowScrollBar(edit, SB_VERT, TRUE);
 }
 
 // ===========================================================================
@@ -1056,9 +1454,10 @@ void NavPaintTo(HWND hwnd, HDC dc, const RECT& client, NavState* st, int dpi) {
             br.top    = (surf.top + surf.bottom) / 2 - bh / 2;
             br.bottom = br.top + bh;
             if (br.left > g.right) {
+                // Dark text on the bright accent fill, as on every pill (founder 2026-12-06).
                 DrawPill(dc, br, st->items[i].badge, dpi,
                          sel ? p.accent : p.cardBgAlt,
-                         sel ? p.textOnAccent : p.textSecondary);
+                         sel ? PillTextOn(p.accent) : p.textSecondary);
                 labelRight = br.left - Dp(6, dpi);
             }
         }
@@ -1451,9 +1850,10 @@ void TabBarPaintTo(HWND hwnd, HDC dc, const RECT& client, TabState* st, int dpi)
             br.top    = (surf.top + surf.bottom) / 2 - bh / 2;
             br.bottom = br.top + bh;
             if (br.right <= cell.right) {
+                // Dark text on the bright accent fill, as on every pill (founder 2026-12-06).
                 DrawPill(dc, br, st->items[i].badge, dpi,
                          sel ? p.accent : p.cardBgAlt,
-                         sel ? p.textOnAccent : p.textSecondary);
+                         sel ? PillTextOn(p.accent) : p.textSecondary);
             }
         }
 
@@ -1666,10 +2066,34 @@ void TabBarSetBadge(HWND bar, int id, const std::wstring& badge) {
 // ===========================================================================
 // Search box chrome
 // ===========================================================================
-void DrawSearchChrome(HDC parentDc, const RECT& editRectInParent, int dpi,
-                      bool focused, bool empty, const std::wstring& placeholder) {
+void DrawInputChrome(HDC parentDc, const RECT& boxInParent, int dpi,
+                     bool focused, bool disabled) {
     if (parentDc == nullptr) return;
-    const RECT rc = editRectInParent;
+    const RECT rc = boxInParent;
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w < 4 || h < 4) return;
+
+    const Palette& p = P();
+    DrawRoundRect(parentDc, rc, Dp(6, dpi), p.inputBg,
+                  focused ? p.accent : (disabled ? p.border : p.borderStrong));
+}
+
+// The magnifier's geometry, shared by DrawSearchChrome and SearchTextInset so the EDIT always
+// starts past the glyph: centre Dp(11) in from the box's left edge, radius Dp(4) (at least 2),
+// then a Dp(7) gap before the text.
+namespace {
+int MagnifierCentreX(int dpi) { return Dp(11, dpi); }
+int MagnifierRadius(int dpi) { return IMax(2, Dp(4, dpi)); }
+}  // namespace
+
+int SearchTextInset(int dpi) {
+    return MagnifierCentreX(dpi) + MagnifierRadius(dpi) + Dp(7, dpi);
+}
+
+void DrawSearchChrome(HDC parentDc, const RECT& box, int dpi, bool focused) {
+    if (parentDc == nullptr) return;
+    const RECT rc = box;
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
     if (w < 4 || h < 4) return;
@@ -1678,15 +2102,16 @@ void DrawSearchChrome(HDC parentDc, const RECT& editRectInParent, int dpi,
 
     // Fill as well as outline. The parent is WS_CLIPCHILDREN, so the EDIT's own pixels are
     // clipped out of this DC and only the gutter around it takes the fill - which is exactly
-    // the strip the magnifier and the placeholder live in.
-    DrawRoundRect(parentDc, rc, Dp(6, dpi), p.inputBg, focused ? p.accent : p.border);
+    // the strip the magnifier lives in.
+    DrawRoundRect(parentDc, rc, Dp(6, dpi), p.inputBg,
+                  focused ? p.accent : p.borderStrong);
 
     // ---- Magnifier, drawn with GDI primitives on purpose -------------------
     // A font glyph (U+1F50D, or a Segoe MDL2 codepoint) renders as a missing-glyph box on a
     // machine without that face installed. A circle and a line cannot.
     const int cy = (rc.top + rc.bottom) / 2;
-    const int r  = IMax(2, Dp(4, dpi));
-    const int cx = rc.left + Dp(11, dpi);
+    const int r  = MagnifierRadius(dpi);
+    const int cx = rc.left + MagnifierCentreX(dpi);
 
     HPEN pen = CreatePen(PS_SOLID, IMax(1, Dp(1, dpi)), p.textDim);
     if (pen != nullptr) {
@@ -1702,19 +2127,6 @@ void DrawSearchChrome(HDC parentDc, const RECT& editRectInParent, int dpi,
         SelectObject(parentDc, oldBrush);
         SelectObject(parentDc, oldPen);
         DeleteObject(pen);
-    }
-
-    // ---- Placeholder -------------------------------------------------------
-    // Hidden the moment the box takes focus, so it never sits behind a caret the user is
-    // about to type at.
-    if (empty && !focused && !placeholder.empty()) {
-        RECT t = rc;
-        t.left  = cx + r + Dp(7, dpi);
-        t.right = rc.right - Dp(6, dpi);
-        if (t.right > t.left) {
-            DrawText(parentDc, t, placeholder, Font::UiBody, dpi, p.textDim,
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        }
     }
 }
 

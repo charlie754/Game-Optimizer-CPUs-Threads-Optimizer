@@ -49,7 +49,8 @@ trap { Write-Output "FAIL  a PowerShell error stopped the capture: $($_.Exceptio
 # exactly its tab's label, so the page on screen is proven by which heading is visible - never by
 # counting key presses. Entering GPU Assignment refreshes that tab, and if a GPU change was left
 # unfinished it raises a notice this harness never answers.
-$TabLabels = @('Profiles', 'CPU Core Map', 'GPU Assignment', 'Setting')
+# The fourth tab reads "Settings" since the v0.6.1 polish (src\settings_pages.h, founder: "Rename to Settings").
+$TabLabels = @('Profiles', 'CPU Core Map', 'GPU Assignment', 'Settings')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Add-Type -TypeDefinition @"

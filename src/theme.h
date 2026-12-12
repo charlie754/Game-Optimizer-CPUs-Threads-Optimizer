@@ -21,8 +21,10 @@
 // A fourth route exists (the undocumented uxtheme ordinals SetPreferredAppMode /
 // AllowDarkModeForWindow) which would darken scrollbars and combo dropdowns "for free".
 // It is DELIBERATELY NOT USED: undocumented ordinals shift between Windows builds and this
-// app must not break on a Windows update. The cost is that a few system-drawn parts - the
-// scrollbar and the combo's dropdown list - stay light. That is a stated, accepted trade.
+// app must not break on a Windows update. ApplyDarkScrollbars instead calls the documented
+// SetWindowTheme with the DarkMode_Explorer class name. On a Windows build without that
+// class the theme engine falls back to the ordinary light scrollbar, so the worst case is
+// today's look.
 #pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -128,6 +130,11 @@ RECT DrawCard(HDC dc, const RECT& rc, int dpi);
 void DrawPill(HDC dc, const RECT& rc, const std::wstring& text, int dpi,
               COLORREF bg, COLORREF fg);
 
+// Text colour for a pill on `fill`: the dark app background or white, whichever contrasts
+// more. The bright fills (good, warn, accent, danger) all get dark text (founder 2026-12-06,
+// reversing the white-text ruling of 2026-09-09).
+COLORREF PillTextOn(COLORREF fill);
+
 // A filled circle used as a status indicator before a label.
 void DrawStatusDot(HDC dc, int cx, int cy, int radius, COLORREF colour);
 
@@ -161,11 +168,28 @@ BOOL DrawListBoxItem(const DRAWITEMSTRUCT* di, int dpi);
 // the control is a check box or a radio button. Draws the box, the tick, and the caption.
 BOOL DrawCheckBox(const DRAWITEMSTRUCT* di, bool checked, int dpi);
 
-// Paints a 1px themed frame over the light rectangle the system draws around a
-// CBS_DROPDOWNLIST combo. Call from the PARENT's WM_PAINT, after the child has drawn, passing
-// the combo's rect in parent client coordinates. This is a cover-up rather than a cure - the
-// honest fix is owner-drawing the whole control, which is not worth it for a border.
-void OverdrawComboFrame(HDC parentDc, const RECT& comboRectInParent, int dpi, bool focused);
+// Paints the complete combo client, including text and its dark chevron, for WM_PAINT.
+void PaintComboChrome(HDC dc, const RECT& client, int dpi, const std::wstring& text,
+                      HFONT font, bool focused, bool disabled, bool dropped,
+                      COLORREF surface);
+
+// Subclasses a combo for themed WM_PAINT/WM_PRINTCLIENT and darkens its drop-down scrollbar.
+void InstallComboChrome(HWND combo, COLORREF surface);
+
+// Applies the documented DarkMode_Explorer scrollbar theme to a control's window.
+bool ApplyDarkScrollbars(HWND h);
+
+// Draws a report-mode ListView's header dark (subclasses the list view for the header's
+// NM_CUSTOMDRAW). Call after the columns exist, when the header control does.
+void InstallDarkListHeader(HWND list);
+
+// Shows a multiline EDIT's vertical scroll bar only while its text is taller than the EDIT,
+// and hides it otherwise. A read-only EDIT created with WS_VSCROLL keeps a disabled bar - arrows
+// and no thumb - beside text that fits (visual gate round 6c, 2026-12-07). [M] On comctl32 v6
+// a bar hidden with ShowScrollBar stays hidden through MoveWindow and SetWindowText and works
+// again once shown (scratchpad probe editsb, 2026-12-07), so the caller re-runs this after
+// every resize or text change. Safe on a null or non-EDIT handle.
+void FitEditScrollbar(HWND edit);
 
 // ---- Control colouring -----------------------------------------------------
 // Call from the parent's WM_CTLCOLORSTATIC / EDIT / LISTBOX / BTN. Sets the DC's text and
@@ -215,13 +239,20 @@ int  TabBarGetSelected(HWND bar);
 void TabBarSetBadge(HWND bar, int id, const std::wstring& badge);
 
 // ---- Search box ------------------------------------------------------------
-// Paints the themed frame and the magnifier affordance around a plain EDIT that the caller
-// owns, plus the placeholder text when the edit is empty and unfocused. Call from the
-// parent's WM_PAINT with the edit's rect in parent client coordinates - the same
-// after-EndPaint GetDCEx route OverdrawComboFrame needs, because the parent is
-// WS_CLIPCHILDREN and a BeginPaint DC has every child clipped out of it.
-void DrawSearchChrome(HDC parentDc, const RECT& editRectInParent, int dpi,
-                      bool focused, bool empty, const std::wstring& placeholder);
+// Paints the input frame and the magnifier around a plain EDIT that the caller owns. `box` is
+// the whole search box in parent client coordinates; the EDIT sits inside it, starting
+// SearchTextInset from its left edge, so the magnifier lives in the gutter. Call from the
+// parent's WM_PAINT with the ordinary BeginPaint DC: WS_CLIPCHILDREN clips the EDIT out of it,
+// so the fill never covers typed text. The placeholder is the EDIT's own to draw - its spot is
+// inside the EDIT (Council round 2, 2026-12-06).
+void DrawSearchChrome(HDC parentDc, const RECT& box, int dpi, bool focused);
+
+// Where the search EDIT's left edge goes inside the box: past the magnifier and its gap.
+int SearchTextInset(int dpi);
+
+// Paints the themed input frame around a single-line EDIT from the parent's WM_PAINT.
+void DrawInputChrome(HDC parentDc, const RECT& boxInParent, int dpi,
+                     bool focused, bool disabled);
 
 // ---- Inline CPU meter ------------------------------------------------------
 // A slim horizontal bar for showing one process's live CPU use next to its name, as asked for

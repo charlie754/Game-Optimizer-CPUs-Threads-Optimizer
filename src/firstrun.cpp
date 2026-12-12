@@ -39,6 +39,7 @@
 #include "firstrun_text.h"
 #include "topology.h"
 #include "theme.h"
+#include "theme_geom.h"
 
 namespace cd {
 
@@ -88,14 +89,6 @@ RECT CardInner(const RECT& card, int dpi) {
     if (r.right < r.left) r.right = r.left;
     if (r.bottom < r.top) r.bottom = r.top;
     return r;
-}
-
-// A flat fill. Created and destroyed in the same breath so nothing can leak out of a paint.
-void FillSolid(HDC dc, const RECT& rc, COLORREF colour) {
-    HBRUSH b = CreateSolidBrush(colour);
-    if (!b) return;
-    FillRect(dc, &rc, b);
-    DeleteObject(b);
 }
 
 HWND Mk(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style, int id,
@@ -305,6 +298,7 @@ struct WizLayout {
     RECT p2Note;
     RECT p3Card;
     RECT p3FilterLbl;
+    RECT p3FilterBox;   // the painted input frame; the EDIT sits inside it
 };
 
 struct WizardState {
@@ -316,6 +310,7 @@ struct WizardState {
     int page = 0;
     int dpi = 96;
     HBRUSH bgBrush = nullptr;   // WM_CTLCOLOR* fallback; freed in WM_NCDESTROY
+    HBRUSH cardBrush = nullptr; // corners of the button on the page-2 card; freed in WM_NCDESTROY
 
     bool done = false;
     bool completed = false;    // false only when the user closed the wizard outright
@@ -410,8 +405,9 @@ void UpdateSelectionLine(WizardState* st) {
         s = L"Selected: the shipped \"Overwatch\" example profile will be enabled. You can "
             L"edit or delete it in Settings.";
     } else if (!st->pickedGame.empty()) {
+        // One space before the bracket: three read as a doubled gap (visual gate round 6c).
         s = L"Selected: " + st->pickedGame +
-            L"   (a profile will be created for it, using the recommended masks)";
+            L" (a profile will be created for it, using the recommended masks)";
     } else {
         s = L"Nothing selected. Skip is fine - the tray works with zero profiles and simply "
             L"reads idle until you add one.";
@@ -444,6 +440,31 @@ void ShowPage(WizardState* st, HWND hwnd) {
     SetWindowTextW(hwnd, kTitles[st->page]);
     InvalidateRect(hwnd, nullptr, TRUE);
 }
+
+// The height `edit` needs to show all its text without scrolling, when it is `editW` wide and
+// has no scroll bar: DT_EDITCONTROL wraps the way an EDIT does, at its client width less its
+// two EM_SETMARGINS margins, in its own font. A trailing CRLF adds no line here, and
+// theme::FitEditScrollbar does not count it either. Dp(2) of slack for the formatting rect.
+int EditTextHeight(HWND edit, HDC dc, int editW, int dpi) {
+    if (!edit || !dc || editW <= 0) return 0;
+    const DWORD margins = static_cast<DWORD>(SendMessageW(edit, EM_GETMARGINS, 0, 0));
+    const int wrapW = editW - LOWORD(margins) - HIWORD(margins);
+    if (wrapW <= 0) return 0;
+    const int len = GetWindowTextLengthW(edit);
+    if (len <= 0) return 0;
+    std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+    GetWindowTextW(edit, &text[0], len + 1);
+    text.resize(static_cast<size_t>(len));
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+    HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+    RECT r = { 0, 0, wrapW, 0 };
+    DrawTextW(dc, text.c_str(), len, &r,
+              DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_EXPANDTABS);
+    if (old && old != HGDI_ERROR) SelectObject(dc, old);
+    return static_cast<int>(r.bottom - r.top) + theme::Dp(2, dpi);
+}
+
+int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 void WizardLayout(WizardState* st, HWND hwnd) {
     RECT rc;
@@ -479,11 +500,24 @@ void WizardLayout(WizardState* st, HWND hwnd) {
     MoveWindow(st->hBack, cw - PAD - 2 * BW - GAPT, footerTop, BW, BH, TRUE);
 
     // ---- page 1 ----
+    // THE CORE MAP TAKES WHAT IS LEFT. The summary and the masks are sized to their own text,
+    // each capped and scrolling past its cap, and every other pixel goes to the map the user is
+    // being asked to confirm. Until visual gate round 6c (2026-12-07) all three were fixed
+    // heights: the summary box showed a dead scroll bar beside three lines, the map got 112 px
+    // and cut its first cache group in half, and the masks hid their last lines.
     {
         int y = contentTop;
         const int btnY = bodyBottom - BH;
-        const int sumH = theme::Dp(104, d);
-        const int mapH = theme::Dp(112, d);
+        const int innerW = fullW - 2 * PAD;
+        int sumH = theme::Dp(104, d);
+        int masksH = theme::Dp(176, d);
+        if (HDC mdc = GetDC(hwnd)) {
+            const int s = EditTextHeight(st->hP1Sum, mdc, innerW, d);
+            const int m = EditTextHeight(st->hP1Masks, mdc, innerW, d);
+            if (s > 0) sumH = ClampInt(s, minTxt, theme::Dp(104, d));
+            if (m > 0) masksH = ClampInt(m, minTxt, theme::Dp(176, d));
+            ReleaseDC(hwnd, mdc);
+        }
 
         SetRect(&L.p1Card, PAD, y, cw - PAD, y + PAD + capH + GAPT + sumH + PAD);
         RECT in = CardInner(L.p1Card, d);
@@ -492,6 +526,9 @@ void WizardLayout(WizardState* st, HWND hwnd) {
 
         // The core map paints its own surface, so it sits directly on the app background
         // rather than inside a card - two nested panels would only add noise.
+        const int masksCardH = PAD + capH + GAPT + masksH + PAD;
+        int mapH = (btnY - GAP - masksCardH - GAP) - y;
+        if (mapH < theme::Dp(112, d)) mapH = theme::Dp(112, d);
         if (st->hP1Map) MoveWindow(st->hP1Map, PAD, y, fullW, mapH, TRUE);
         if (st->hP1MapFail) MoveWindow(st->hP1MapFail, PAD, y, fullW, mapH, TRUE);
         y += mapH + GAP;
@@ -562,10 +599,43 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         RECT in = CardInner(L.p3Card, d);
         const int lblW = theme::Dp(46, d);
         SetRect(&L.p3FilterLbl, in.left, in.top, in.left + lblW, in.top + RH);
-        MoveWindow(st->hP3Filter, in.left + lblW, in.top, in.right - in.left - lblW, RH, TRUE);
+        // THE FILTER IS A PAINTED INPUT BOX, as every single-line input in Settings is: the
+        // frame is PaintWizard's (theme::DrawInputChrome) and the EDIT sits inside it with its
+        // text centred. A bare EDIT was an inputBg strip on the card with no edge at all
+        // (visual gate round 6c, 2026-12-07).
+        SetRect(&L.p3FilterBox, in.left + lblW, in.top, in.right, in.top + RH);
+        {
+            RECT er = L.p3FilterBox;
+            if (HDC fdc = GetDC(st->hP3Filter)) {
+                HFONT font = reinterpret_cast<HFONT>(SendMessageW(st->hP3Filter, WM_GETFONT, 0, 0));
+                HGDIOBJ old = font ? SelectObject(fdc, font) : nullptr;
+                TEXTMETRICW tm;
+                ZeroMemory(&tm, sizeof(tm));
+                if (GetTextMetricsW(fdc, &tm))
+                    er = theme::InputEditRect(L.p3FilterBox, static_cast<int>(tm.tmHeight), d);
+                if (old && old != HGDI_ERROR) SelectObject(fdc, old);
+                ReleaseDC(st->hP3Filter, fdc);
+            }
+            MoveWindow(st->hP3Filter, er.left, er.top, er.right - er.left, er.bottom - er.top,
+                       TRUE);
+        }
         int lt = in.top + RH + GAPT;
         int lh = in.bottom - lt;
         if (lh < theme::Dp(80, d)) lh = theme::Dp(80, d);
+        // WHOLE ROWS ONLY. A report ListView shows a half row at its bottom edge when its height
+        // is not the header plus a whole number of rows; the last row read as cut in half
+        // (visual gate round 6c). Measured from the list itself, so the font and DPI are its.
+        if (st->hP3List && ListView_GetItemCount(st->hP3List) > 0) {
+            RECT ir = { 0, 0, 0, 0 };
+            RECT hr = { 0, 0, 0, 0 };
+            const HWND hdr = ListView_GetHeader(st->hP3List);
+            if (ListView_GetItemRect(st->hP3List, 0, &ir, LVIR_BOUNDS) && hdr &&
+                GetWindowRect(hdr, &hr)) {
+                const int rowPx = static_cast<int>(ir.bottom - ir.top);
+                const int hdrPx = static_cast<int>(hr.bottom - hr.top);
+                if (rowPx > 0 && lh - hdrPx > rowPx) lh = hdrPx + ((lh - hdrPx) / rowPx) * rowPx;
+            }
+        }
         const int listW = in.right - in.left;
         MoveWindow(st->hP3List, in.left, lt, listW, lh, TRUE);
 
@@ -587,6 +657,11 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         ListView_SetColumnWidth(st->hP3List, 1, w1);
         ListView_SetColumnWidth(st->hP3List, 2, w2);
     }
+
+    // A scroll bar only beside text that does not fit: a read-only EDIT keeps a dead one -
+    // arrows, no thumb - otherwise (visual gate round 6c). Re-run after every move above.
+    for (HWND h : { st->hP1Sum, st->hP1Masks, st->hP2Gm, st->hP2VCache })
+        theme::FitEditScrollbar(h);
 }
 
 // ---------------------------------------------------------------------------
@@ -650,16 +725,15 @@ void PaintWizard(WizardState* st, HDC dc) {
         // below can be trusted as they stand.
         std::wstring pillText = L"Confidence: None";
         COLORREF pillBg = pal.danger;
-        COLORREF pillFg = pal.textOnAccent;
         if (st->topo->confidence == Confidence::High) {
             pillText = L"Confidence: High";
             pillBg = pal.good;
-            pillFg = pal.appBg;
         } else if (st->topo->confidence == Confidence::Medium) {
             pillText = L"Confidence: Medium";
             pillBg = pal.warn;
-            pillFg = pal.appBg;
         }
+        // Dark text on every bright fill, the red one included (founder decision 2026-12-06).
+        const COLORREF pillFg = theme::PillTextOn(pillBg);
         SIZE sz = theme::MeasureText(dc, pillText, theme::Font::UiSmall, d);
         RECT pill = cap;
         pill.left = cap.right - (sz.cx + 2 * theme::Dp(10, d));
@@ -700,7 +774,9 @@ void PaintWizard(WizardState* st, HDC dc) {
                      Page2VCacheTag(st->env));
 
         theme::DrawText(dc, L.p2Note,
-                        L"Game Optimizer never changes either setting, and neither one stops "
+                        // "This wizard", not "Game Optimizer": the environment warning's Stop
+                        // button does stop the V-Cache service when asked (Codex round 6).
+                        L"This wizard never changes either setting, and neither one stops "
                         L"you continuing.",
                         theme::Font::UiSmall, d, pal.textDim,
                         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
@@ -708,6 +784,9 @@ void PaintWizard(WizardState* st, HDC dc) {
         theme::DrawCard(dc, L.p3Card, d);
         theme::DrawText(dc, L.p3FilterLbl, L"Filter:", theme::Font::UiSmall, d,
                         pal.textSecondary, kLineFmt);
+        // The filter's frame. This window is WS_CLIPCHILDREN, so the fill reaches only the
+        // band around the EDIT, never its text; the border shows focus as Settings' inputs do.
+        theme::DrawInputChrome(dc, L.p3FilterBox, d, GetFocus() == st->hP3Filter, false);
     }
 
     // Step indicator, bottom left.
@@ -719,39 +798,6 @@ void PaintWizard(WizardState* st, HDC dc) {
     }
 }
 
-// The ListView header is system-drawn light chrome and there is no colour message for it, so
-// it is custom drawn. Item text comes back out of the control, so the column captions stay
-// wherever they were set.
-LRESULT HeaderCustomDraw(WizardState* st, NMCUSTOMDRAW* cd) {
-    if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-    if (cd->dwDrawStage != CDDS_ITEMPREPAINT) return CDRF_DODEFAULT;
-
-    const theme::Palette& pal = theme::P();
-    RECT rc = cd->rc;
-    FillSolid(cd->hdc, rc, pal.cardBgAlt);
-    RECT line = rc;
-    line.top = line.bottom - 1;
-    FillSolid(cd->hdc, line, pal.border);
-
-    HWND hdr = ListView_GetHeader(st->hP3List);
-    wchar_t buf[128];
-    buf[0] = L'\0';
-    HDITEMW hdi;
-    ZeroMemory(&hdi, sizeof(hdi));
-    hdi.mask = HDI_TEXT;
-    hdi.pszText = buf;
-    hdi.cchTextMax = 128;
-    if (hdr && Header_GetItem(hdr, static_cast<int>(cd->dwItemSpec), &hdi)) {
-        RECT tr = rc;
-        tr.left += theme::Dp(8, st->dpi);
-        tr.right -= theme::Dp(6, st->dpi);
-        if (tr.right > tr.left) {
-            theme::DrawText(cd->hdc, tr, buf, theme::Font::UiSmall, st->dpi,
-                            pal.textSecondary, kLineFmt);
-        }
-    }
-    return CDRF_SKIPDEFAULT;
-}
 
 // Applies the page-3 choice into the config. Called once, on Finish.
 void CommitChoice(WizardState* st) {
@@ -861,6 +907,10 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                              BS_OWNERDRAW | WS_TABSTOP, IDC_FR_OPENGM);
             st->hP2VCache = Mk(hwnd, L"EDIT", Page2VCacheText(st->env, true).c_str(),
                                kRoText | WS_TABSTOP, -1);
+            // Dark scrollbars on the four read-only texts, as on every dark window's scrolling
+            // text (theme::ApplyDarkScrollbars; Council round 1, 2026-12-06).
+            for (HWND h : { st->hP1Sum, st->hP1Masks, st->hP2Gm, st->hP2VCache })
+                if (h) theme::ApplyDarkScrollbars(h);
 
             // ---- page 3 ----
             st->hP3Filter = Mk(hwnd, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP,
@@ -878,8 +928,11 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             ListView_SetExtendedListViewStyle(st->hP3List,
                                               LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-            // The three colour messages are the whole of the ListView's dark mode; its
-            // scrollbar stays system-drawn, which theme.h states as an accepted trade.
+            // The three colour messages are the ListView's surface; its scrollbar is darkened
+            // the way the Settings picker's ListView is, by the documented SetWindowTheme
+            // route (theme::ApplyDarkScrollbars; Council round 2, 2026-12-06). A Windows
+            // without the dark theme class keeps the light bar.
+            theme::ApplyDarkScrollbars(st->hP3List);
             ListView_SetBkColor(st->hP3List, theme::P().inputBg);
             ListView_SetTextBkColor(st->hP3List, theme::P().inputBg);
             ListView_SetTextColor(st->hP3List, theme::P().textPrimary);
@@ -895,6 +948,10 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             wchar_t h2[] = L"Window title";
             col.pszText = h2; col.cx = 240; col.iSubItem = 2;
             ListView_InsertColumn(st->hP3List, 2, &col);
+            // The header sends NM_CUSTOMDRAW to the LIST VIEW, never to this window, so a
+            // handler here never ran and the header stayed light (visual gate round 6,
+            // 2026-12-06). The Settings picker's subclass does it and is shared now.
+            theme::InstallDarkListHeader(st->hP3List);
 
             // ---- footer ----
             st->hBack = Mk(hwnd, L"BUTTON", L"< Back", BS_OWNERDRAW | WS_TABSTOP,
@@ -936,10 +993,10 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 theme::ButtonKind kind = theme::ButtonKind::Secondary;
                 if (di->CtlID == IDC_FR_NEXT) {
                     kind = theme::ButtonKind::Primary;
-                } else if (di->CtlID == IDC_FR_BACK || di->CtlID == IDC_FR_SKIP ||
-                           di->CtlID == IDC_FR_EDIT) {
-                    kind = theme::ButtonKind::Ghost;
                 }
+                // Back, Skip and "Let me edit" are Secondary like every other button here. As
+                // Ghost - text with no box - an enabled Back read as the disabled one on page 1
+                // (visual gate round 6c, 2026-12-07).
                 if (theme::DrawButton(di, kind, st ? st->dpi : DpiOf(hwnd))) return TRUE;
             }
             break;
@@ -950,6 +1007,18 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLORBTN: {
             HDC dc = reinterpret_cast<HDC>(wp);
             HWND ctl = reinterpret_cast<HWND>(lp);
+            // "Open Game Mode settings" sits inside the page-2 card. theme::DrawButton paints
+            // only the rounded rect, so its corners show this brush: answer cardBg for it, or
+            // theme::OnCtlColor's appBg leaves dark notches on the card (visual gate round 7f,
+            // same class as the environment warning's buttons).
+            if (st && ctl == st->hP2Open && (msg == WM_CTLCOLORBTN || msg == WM_CTLCOLORSTATIC)) {
+                const theme::Palette& cp = theme::P();
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, cp.textPrimary);
+                SetBkColor(dc, cp.cardBg);
+                if (!st->cardBrush) st->cardBrush = CreateSolidBrush(cp.cardBg);
+                if (st->cardBrush) return reinterpret_cast<LRESULT>(st->cardBrush);
+            }
             UINT m = msg;
             if (msg == WM_CTLCOLORSTATIC && st && IsReadOnlyEdit(st, ctl)) m = WM_CTLCOLOREDIT;
             HBRUSH b = theme::OnCtlColor(m, dc, ctl);
@@ -979,9 +1048,16 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NOTIFY: {
             if (!st) break;
             const NMHDR* nh = reinterpret_cast<const NMHDR*>(lp);
-            if (st->hP3List && nh->code == NM_CUSTOMDRAW &&
-                nh->hwndFrom == ListView_GetHeader(st->hP3List)) {
-                return HeaderCustomDraw(st, reinterpret_cast<NMCUSTOMDRAW*>(lp));
+            // NO DOTTED FOCUS RECTANGLE INSIDE THE SELECTED ROW. In this single-select list the
+            // keyboard moves the selection itself, so the themed highlight already marks where
+            // the keyboard is; the stippled rectangle Windows adds after a key press was a second,
+            // light-theme marker over it (visual gate round 6c, 2026-12-07). The Settings picker
+            // draws its rows itself and shows none either. Only the focus bit is cleared.
+            if (nh->idFrom == IDC_FR_LIST && nh->code == NM_CUSTOMDRAW) {
+                NMLVCUSTOMDRAW* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(lp);
+                if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) cd->nmcd.uItemState &= ~CDIS_FOCUS;
+                return CDRF_DODEFAULT;
             }
             if (nh->idFrom == IDC_FR_LIST &&
                 (nh->code == NM_DBLCLK || nh->code == LVN_ITEMCHANGED)) {
@@ -1020,6 +1096,12 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 case IDC_FR_FILTER:
                     if (code == EN_CHANGE) FillProcList(st);
+                    // The frame's border is the focus cue, and it is this window's paint.
+                    if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
+                        RECT r = st->lay.p3FilterBox;
+                        InflateRect(&r, 2, 2);
+                        InvalidateRect(hwnd, &r, FALSE);
+                    }
                     return 0;
                 case IDC_FR_BROWSE: {
                     std::wstring path = BrowseForExe(hwnd);
@@ -1062,6 +1144,7 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCDESTROY:
             if (st) {
                 if (st->bgBrush) { DeleteObject(st->bgBrush); st->bgBrush = nullptr; }
+                if (st->cardBrush) { DeleteObject(st->cardBrush); st->cardBrush = nullptr; }
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             break;
@@ -1078,6 +1161,8 @@ void RegisterWizardClass() {
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WizardProc;
+    wc.hIcon = AppIcon();
+    wc.hIconSm = AppIcon();
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;   // WM_ERASEBKGND paints appBg; no light flash on show
@@ -1097,7 +1182,12 @@ bool RunFirstRunWizard(HWND owner, Config& cfg, const Topology& topo) {
     st.topo = &topo;
 
     int dpi = DpiOf(owner ? owner : GetDesktopWindow());
-    RECT want = { 0, 0, theme::Dp(700, dpi), theme::Dp(620, dpi) };
+    // 760 x 880, up from 700 x 620 (visual gate round 6c, 2026-12-07). [M] The core map packs
+    // one row of eight two-thread cores into a map at least about 700 px wide, and a two-group
+    // CPU then needs about 330 px of map; page 1 at 620 px left the map 112 px and wrapped each
+    // group onto two rows. A smaller work area still wins on both axes, and the map then
+    // scrolls as before.
+    RECT want = { 0, 0, theme::Dp(760, dpi), theme::Dp(880, dpi) };
     AdjustWindowRectEx(&want, WS_OVERLAPPEDWINDOW, FALSE, 0);
     int w = want.right - want.left;
     int h = want.bottom - want.top;
@@ -1105,6 +1195,8 @@ bool RunFirstRunWizard(HWND owner, Config& cfg, const Topology& topo) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int availH = work.bottom - work.top;
     if (availH > 0 && h > availH) h = availH;
+    const int availW = work.right - work.left;
+    if (availW > 0 && w > availW) w = availW;
     int x = work.left + ((work.right - work.left) - w) / 2;
     int y = work.top + ((work.bottom - work.top) - h) / 2;
     if (x < work.left) x = work.left;

@@ -48,6 +48,7 @@
 #include "gpu_rows.h"
 #include "procwatch.h"
 #include "theme.h"
+#include "ui.h"
 #include "util.h"
 
 namespace cd {
@@ -73,8 +74,10 @@ const UINT WM_GPU_UNFINISHED = WM_APP + 1;
 // Every message box this panel shows carries this title. Until v0.5.6 it named the separate window this panel replaced.
 const wchar_t kGpuTitle[] = L"Game Optimizer - GPU Assignment";
 
-// The bulk button's caption, in one place because LayoutGpu measures it. Renamed in v0.5.6 (operator request).
-const wchar_t kBulkCaption[] = L"Auto assign GPU for Gaming";
+// The bulk button's caption, in one place because LayoutGpu measures it. Renamed in v0.5.6 (operator request), and
+// spelled "Auto-assign GPU for gaming" since founder decision 2026-12-06; every sentence that names the button
+// (gpu_rows.h) uses this caption exactly.
+const wchar_t kBulkCaption[] = L"Auto-assign GPU for gaming";
 
 int DpiOf(HWND h) {
     UINT d = h ? GetDpiForWindow(h) : 0;
@@ -331,13 +334,13 @@ size_t OrphanCount(const GpuState* st) {
     return n;
 }
 
-// True while the picker's target is the main GPU - the card games run on. "Auto assign GPU for Gaming" is off then
+// True while the picker's target is the main GPU - the card games run on. "Auto-assign GPU for gaming" is off then
 // (founder decision, v0.5.6): it moves background apps OFF that card, never onto it.
 bool MainGpuTargeted(const GpuState* st) {
     return IsMainGpuKey(st->plan, st->targetKey);
 }
 
-// What "Auto assign GPU for Gaming" would tick: a listed row that is not Windows or excluded, and that
+// What "Auto-assign GPU for gaming" would tick: a listed row that is not Windows or excluded, and that
 // SelectForAutoAssign itself would select - so not a profile game, not already on the target, not pinned to the
 // main GPU (decision 10), not an application another version of which may hold such a pin
 // (AnotherVersionMayHoldMainGpuPin), and nothing at all while the main GPU is the target or Windows' GPU preferences
@@ -458,14 +461,17 @@ void RefreshLines(GpuState* st) {
     } else {
         plan = L"Games stay on " + NameForKey(st->adapters, st->plan.gameKey) + L".";
     }
+    // One space between sentences everywhere on this tab (W2-G, 2026-12-06).
     if (!st->prefsComplete) {
-        plan += L"  Windows' GPU preferences could not all be read, so some assignments may not be shown.";
+        plan += L" Windows' GPU preferences could not all be read, so some assignments may not be shown.";
     }
     if (st->unreadable > 0) {
-        plan += L"  " + std::to_wstring(st->unreadable) + L" running program"
-              + (st->unreadable == 1 ? L"" : L"s")
-              + L" could not be read and cannot be assigned, so "
-              + (st->unreadable == 1 ? L"it is" : L"they are") + L" not listed.";
+        plan += L" " + std::to_wstring(st->unreadable)
+              + (st->unreadable == 1
+                     ? std::wstring(L" running program could not be opened to read its path, so it is not listed "
+                                    L"and cannot be assigned.")
+                     : std::wstring(L" running programs could not be opened to read their paths, so they are not "
+                                    L"listed and cannot be assigned."));
     }
     SetWindowTextW(st->hPlan, plan.c_str());
 
@@ -482,18 +488,18 @@ void RefreshLines(GpuState* st) {
         // as a broken one. The count sentence would be false here - it speaks of background apps moving to a second
         // GPU. A lost assignment is still said, after the reason.
         status = FormatMainGpuStatusLine();
-        if (orphans > 0) status += L"  " + FormatGpuIsolateStatusLine(0, 2, orphans);
+        if (orphans > 0) status += L" " + FormatGpuIsolateStatusLine(0, 2, orphans);
     } else if (!st->prefsComplete) {
         // THE OTHER REASON THE BULK BUTTON IS GREY, SAID BESIDE IT (Council round 2, v0.5.6 - AutoAssignAllowed). The count
         // sentence would be false here: MovableCount is 0 by that rule, and "nothing to move" would call every application
         // already assigned. A lost assignment that WAS found is still said: ticking it by hand is still how it is fixed.
         status = FormatIncompleteScanStatusLine();
-        if (orphans > 0) status += L"  " + FormatGpuIsolateStatusLine(0, st->adapters.size(), orphans);
+        if (orphans > 0) status += L" " + FormatGpuIsolateStatusLine(0, st->adapters.size(), orphans);
     } else {
         status = FormatGpuIsolateStatusLine(MovableCount(st), st->adapters.size(), orphans);
         if (status.empty()) status = FormatNothingToMoveLine(MainGpuPinCount(st), MainGpuPinCount(st, true));
     }
-    status += (status.empty() ? L"" : L"  ") + std::wstring(L"Double-click a row, or press Space, to tick or untick it.");
+    status += (status.empty() ? L"" : L" ") + std::wstring(L"Double-click a row, or press Space, to tick or untick it.");
     SetWindowTextW(st->hStatus, status.c_str());
 
     // A LINE THAT NOW NEEDS MORE OR FEWER ROWS MOVES THE LIST. The text changes on every tick and target change, after
@@ -1686,7 +1692,7 @@ void DoApply(GpuState* st, HWND hwnd) {
 void DoRemove(GpuState* st, HWND hwnd) {
     RunGuard run(st);   // as in DoApply, and for the same re-entry: see RunGuard and the WM_COMMAND refusals
     // 🔴 CONFIRM FIRST, DEFAULTING TO NO - EXACTLY AS APPLY DOES. Found in the v0.5.5 window's own
-    // screenshot: after the bulk action (now "Auto assign GPU for Gaming") this red button sits lit
+    // screenshot: after the bulk action (now "Auto-assign GPU for gaming") this red button sits lit
     // beside Apply, and it used to delete registry values the moment it was clicked.
     const size_t removable = RemovableCount(st);
     if (removable == 0) return;
@@ -1792,7 +1798,12 @@ void DrawRow(GpuState* st, const DRAWITEMSTRUCT* di) {
     // The GPU column, right-aligned so the names line up down the list. A row on the MAIN GPU says so: once the picker
     // can pin an application there, a bare card name would not tell that pin from any other card. The suffix is added
     // here and never in NameForKey, whose other callers ("Games stay on ...", Apply's question) would read it doubled.
-    const std::wstring gpu = FormatRowGpu(
+    //
+    // A ROW THAT LOST ITS ASSIGNMENT TO AN UPDATE SAYS SO HERE, IN AMBER (W2-G, 2026-12-06) - "lost its GPU when it updated
+    // - was on <GPU>" in place of "not assigned", where the status line's "marked in amber" sends the eye. The note used to
+    // trail the file name on the left. Nothing this column would otherwise say is hidden: an orphaned row has no value of
+    // its own (FindOrphanedAssignments' rule (d)), and every site that clears `orphaned` clears the note with it.
+    const std::wstring gpu = (r.orphaned && !r.note.empty()) ? r.note : FormatRowGpu(
         r.r, [st](const std::wstring& k) {
             const std::wstring n = NameForKey(st->adapters, k);
             if (n.empty()) return std::wstring(L"another GPU");
@@ -1811,8 +1822,8 @@ void DrawRow(GpuState* st, const DRAWITEMSTRUCT* di) {
 
     std::wstring label = r.r.exeName;
     if (!r.where.empty()) label += L"  (" + r.where + L")";
+    // The lost-assignment note is not repeated here: the GPU column above carries it.
     if (r.r.isProfileGame)  label += L"   (a game in your profiles)";
-    else if (!r.note.empty()) label += L"   " + r.note;
     else if (r.system)      label += L"   (Windows or excluded - not moved automatically)";
     COLORREF nameCol = pal.textPrimary;
     if (r.system || r.r.isProfileGame) nameCol = pal.textSecondary;
@@ -1861,11 +1872,13 @@ void LayoutGpu(HWND hwnd, GpuState* st) {
     MoveWindow(st->hList, x, y, w, listH, TRUE);
     MoveWindow(st->hPath, x, pathY, w, LINE, TRUE);
 
-    // THE BULK CAPTION IS MEASURED, NOT ASSUMED TO FIT. [M] "Auto assign GPU for Gaming" is 150 px of UiBody at 96 dpi
-    // and 303 px at 192 dpi, against the old Dp(176) button's 156 and 312 px of text room once DrawButton's Dp(10) a
-    // side is taken off: 6-9 px spare at every dpi, one font substitution away from DT_END_ELLIPSIS. So the button is
-    // the measured caption plus that padding and Dp(8), never narrower than before; Remove assignment shares the width.
-    // With no DC to measure in, Dp(190) - 20-45 px of spare room at the measured dpis.
+    // THE BULK CAPTION IS MEASURED, NOT ASSUMED TO FIT. [M] the v0.5.6 caption "Auto assign GPU for Gaming" was 150 px of
+    // UiBody at 96 dpi and 303 px at 192 dpi, against the old Dp(176) button's 156 and 312 px of text room once
+    // DrawButton's Dp(10) a side is taken off: 6-9 px spare at every dpi, one font substitution away from
+    // DT_END_ELLIPSIS. So the button is the measured caption plus that padding and Dp(8), never narrower than before;
+    // Remove assignment shares the width. kBulkCaption's 2026-12-06 spelling, "Auto-assign GPU for gaming", is measured
+    // here the same way, so it gets its own width whatever it measures (not measured by the change that renamed it).
+    // With no DC to measure in, Dp(190).
     int bw = theme::Dp(176, dpi);
     const LONG text = mdc ? theme::MeasureText(mdc, kBulkCaption, theme::Font::UiBody, dpi).cx : 0;
     if (mdc) ReleaseDC(hwnd, mdc);
@@ -1991,11 +2004,17 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                              CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                  WS_VSCROLL | WS_TABSTOP,
                              IDC_GPU_TARGET);
+            // THE PICKER PAINTS ITS OWN CLOSED FIELD, FULLY DARK (W2-G, 2026-12-06): rounded inputBg box, border, chevron,
+            // focus - and its drop-down list's scrollbar is darkened too. It replaces the light system frame this panel
+            // used to cover from its own WM_PAINT (OverdrawComboFrame). The dropped rows stay owner-drawn (WM_DRAWITEM).
+            theme::InstallComboChrome(st->hTarget, theme::P().cardBg);
             st->hStatus = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
             st->hList = Mk(hwnd, L"LISTBOX", L"",
                            LBS_NOTIFY | LBS_WANTKEYBOARDINPUT | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
                                WS_VSCROLL | WS_TABSTOP,
                            IDC_GPU_LIST);
+            // Dark scrollbar on the list (documented SetWindowTheme; the light one on a Windows without that class).
+            theme::ApplyDarkScrollbars(st->hList);
             st->hPath = Mk(hwnd, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, IDC_GPU_PATH);
             st->hBulk = Mk(hwnd, L"BUTTON", kBulkCaption, BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_BULK);
             // 🔴 THE ORDER OF THESE Mk() CALLS IS THE TAB ORDER. Win32 tab order is Z-order, which is creation order
@@ -2007,8 +2026,11 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                IDC_GPU_CLEARSEL);
             st->hRemove = Mk(hwnd, L"BUTTON", L"Remove assignment", BS_OWNERDRAW | WS_TABSTOP,
                              IDC_GPU_REMOVE);
-            st->hApply = Mk(hwnd, L"BUTTON", L"Apply", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_APPLY);
-            st->hClose = Mk(hwnd, L"BUTTON", L"Cancel", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_CLOSE);
+            // "Assign" and "Back", NOT "Apply" and "Cancel" (W2-G, 2026-12-06): Settings' own OK / Cancel / Apply footer sits
+            // directly below this card, and two Apply / Cancel pairs in opposite order read as one window's buttons
+            // twice. Same ids and the same actions: Assign is DoApply, Back unticks and hands the tab back.
+            st->hApply = Mk(hwnd, L"BUTTON", L"Assign", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_APPLY);
+            st->hClose = Mk(hwnd, L"BUTTON", L"Back", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_CLOSE);
 
             // 🔴 A CONTROL THAT WAS NOT CREATED IS NOT AN EMPTY CONTROL. SendMessage to a null handle
             // answers 0, which reads as success - so a list box that never existed would have marked
@@ -2051,21 +2073,8 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else theme::FillBackground(reinterpret_cast<HDC>(wp), rc);
             return 1;
         }
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
-            if (st && st->hTarget && IsWindowVisible(st->hTarget)) {
-                RECT r;
-                GetWindowRect(st->hTarget, &r);
-                MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&r), 2);
-                r.bottom = r.top + static_cast<int>(SendMessageW(st->hTarget, CB_GETITEMHEIGHT,
-                                                                 static_cast<WPARAM>(-1), 0)) +
-                           theme::Dp(6, st->dpi);
-                theme::OverdrawComboFrame(dc, r, st->dpi, GetFocus() == st->hTarget);
-            }
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
+        // NO WM_PAINT OF ITS OWN (W2-G, 2026-12-06). It existed only to draw a frame over the picker's light system
+        // border; the picker now paints itself (theme::InstallComboChrome, WM_CREATE), and DefWindowProc validates.
         case WM_MEASUREITEM: {
             MEASUREITEMSTRUCT* mi = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
             const int dpi = st ? st->dpi : DpiOf(hwnd);
@@ -2082,7 +2091,9 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 theme::ButtonKind k = theme::ButtonKind::Secondary;
                 if (di->hwndItem == st->hApply || di->hwndItem == st->hBulk) k = theme::ButtonKind::Primary;
                 else if (di->hwndItem == st->hRemove) k = theme::ButtonKind::Danger;
-                else if (di->hwndItem == st->hClearSel || di->hwndItem == st->hSelAll) k = theme::ButtonKind::Ghost;
+                // Select all, Deselect all and Back keep the bordered Secondary look above (W2-G, 2026-12-06): drawn
+                // borderless, the selection pair read as plain text on the card. DrawButton pads every kind by the same
+                // Dp(10) a side, so LayoutGpu's widths for them are unchanged.
                 return theme::DrawButton(di, k, st->dpi);
             }
             break;
@@ -2196,10 +2207,8 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (PickedCandidate(st) != st->targetKey) TakePickedTarget(st);
                 return 0;
             }
-            if (id == IDC_GPU_TARGET && (code == CBN_SETFOCUS || code == CBN_KILLFOCUS)) {
-                InvalidateRect(hwnd, nullptr, TRUE);   // the frame drawn around it shows focus
-                return 0;
-            }
+            // The picker's focus look is its own now (InstallComboChrome repaints on WM_SETFOCUS / WM_KILLFOCUS), so the
+            // panel no longer repaints itself on CBN_SETFOCUS / CBN_KILLFOCUS for the frame it used to draw.
             if (code != BN_CLICKED) break;
             // 🔴 EVERY ONE OF THESE REFUSES AT THE MESSAGE WHILE A RUN IS GOING, NOT ONLY AT THE BUTTON (v0.5.9).
             // DISABLING A BUTTON DOES NOT TAKE BACK A CLICK ALREADY IN THE QUEUE, and a disabled owner does not stop
@@ -2283,6 +2292,8 @@ void RegisterGpuClass() {
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = GpuProc;
+    wc.hIcon = AppIcon();
+    wc.hIconSm = AppIcon();
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;   // WM_ERASEBKGND paints the card colour; no light flash on show
@@ -2334,6 +2345,11 @@ void LoadGpuData(GpuState* st, const Config& cfg, const ProcessSnapshot& snap) {
     st->unreadable = 0;
     st->rows = BuildRows(cfg, snap, entries, st->unreadable);
     MarkOrphans(st, reg);
+    // ROWS THAT LOST THEIR ASSIGNMENT TO AN UPDATE ARE LISTED FIRST (W2-G, 2026-12-06): the status line says "they are
+    // listed first, marked in amber" (FormatGpuIsolateStatusLine). A STABLE partition, so the orphans keep BuildRows' order
+    // among themselves and every other row keeps it too. Here, before anything below indexes the rows: the kept ticks and
+    // Auto-assign's answer are both built from this order, and FillList adds the lines in it (the list box is not sorted).
+    std::stable_partition(st->rows.begin(), st->rows.end(), [](const Row& r) { return r.orphaned; });
     // After MarkOrphans, so a main-GPU pin newly found lost to an update is part of what the rebuilt row says.
     std::vector<TickedRowFacts> rebuilt;
     for (size_t i = 0; i < st->rows.size(); ++i)

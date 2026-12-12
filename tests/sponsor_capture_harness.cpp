@@ -517,7 +517,7 @@ bool FetchLive(const fs::path& cache, ob::Model* model) {
     config.publicKey65 = &kBannerPublicKey;
     config.floor = kBannerRevisionFloor;
     config.kinds = {ob::Kind::Webp, ob::Kind::Jpg};
-    config.userAgent = L"GameOptimizer/0.6.1";
+    config.userAgent = L"GameOptimizer/0.7.0";
     CreateDirectoryW(cache.wstring().c_str(), nullptr);
     ob::Client client(std::move(config), notify, kLiveChanged);
     client.Shown();

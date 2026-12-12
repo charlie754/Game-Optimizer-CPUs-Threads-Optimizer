@@ -372,6 +372,13 @@ void EnvWarnLayout(EnvWarnState* st, HWND hwnd) {
     int footerTop = ch - PAD - BH;
     if (footerTop < y) footerTop = y;
     MoveWindow(st->hClose, cw - PAD - BW, footerTop, BW, BH, TRUE);
+
+    // A scroll bar only beside text that does not fit: beside text that fits, a read-only
+    // EDIT keeps a dead one - arrows, no thumb. The same fix as the IRQ intro and First Run's
+    // texts (visual gate round 6c); this window was first captured on 2026-12-07 and showed
+    // it on both bodies. The bodies never get new text, and every layout ends here.
+    for (HWND h : { st->hGm, st->hVc })
+        theme::FitEditScrollbar(h);
 }
 
 // ---------------------------------------------------------------------------
@@ -413,7 +420,7 @@ void PaintEnvWarn(EnvWarnState* st, HDC dc) {
         const bool actionable = st->gameModeWarn;
         const std::wstring pillText = actionable ? L"Needs attention" : L"For information";
         const COLORREF pillBg = actionable ? pal.warn : pal.cardBgAlt;
-        const COLORREF pillFg = actionable ? pal.appBg : pal.textSecondary;
+        const COLORREF pillFg = actionable ? theme::PillTextOn(pillBg) : pal.textSecondary;
 
         const SIZE sz = theme::MeasureText(dc, pillText, theme::Font::UiSmall, d);
         RECT pill = head;
@@ -550,6 +557,10 @@ LRESULT CALLBACK EnvWarnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 st->hVcHide = Mk(hwnd, L"BUTTON", L"Don't show this again",
                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_EW_VCHIDE);
             }
+            // Dark scrollbars on the read-only texts, as on every dark window's scrolling text
+            // (theme::ApplyDarkScrollbars; Council round 1, 2026-12-06).
+            if (st->hGm) theme::ApplyDarkScrollbars(st->hGm);
+            if (st->hVc) theme::ApplyDarkScrollbars(st->hVc);
             st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP,
                             IDC_EW_CLOSE);
 
@@ -603,23 +614,30 @@ LRESULT CALLBACK EnvWarnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLORBTN: {
             HDC dc = reinterpret_cast<HDC>(wp);
             HWND ctl = reinterpret_cast<HWND>(lp);
-            UINT m = msg;
-            if (msg == WM_CTLCOLORSTATIC && IsReadOnlyEdit(st, ctl)) m = WM_CTLCOLOREDIT;
-            HBRUSH b = theme::OnCtlColor(m, dc, ctl);
-            if (b) return reinterpret_cast<LRESULT>(b);
-
             const theme::Palette& pal = theme::P();
 
-            // The V-Cache suppression checkbox sits inside the V-Cache card, which is painted
-            // with cardBg, not appBg. Paint it with the card background so the label and
-            // checkbox do not leave a mismatched strip behind the row.
-            if (st && msg == WM_CTLCOLORBTN && ctl == st->hVcHide) {
+            // The controls that sit INSIDE a card - the V-Cache suppression checkbox and the two
+            // card buttons - erase to cardBg, not appBg, as every control on a card does in
+            // Settings and the IRQ window. The checkbox would otherwise leave a mismatched strip
+            // behind its row; an owner-draw button paints only its rounded rect, so its four
+            // corners show this brush (visual gate round 7f, 2026-12-07: dark corner notches on
+            // both card buttons). Close sits below the cards, on appBg, and keeps it. ANSWERED
+            // BEFORE theme::OnCtlColor, and for both messages: OnCtlColor answers
+            // WM_CTLCOLORSTATIC and WM_CTLCOLORBTN alike with appBg, so while this sat below it,
+            // it never ran and the checkbox row drew as a dark band across the card.
+            if (st && (ctl == st->hVcHide || ctl == st->hOpen || ctl == st->hVcDisable) &&
+                (msg == WM_CTLCOLORBTN || msg == WM_CTLCOLORSTATIC)) {
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, pal.textPrimary);
                 SetBkColor(dc, pal.cardBg);
                 if (!st->cardBrush) st->cardBrush = CreateSolidBrush(pal.cardBg);
                 if (st->cardBrush) return reinterpret_cast<LRESULT>(st->cardBrush);
             }
+
+            UINT m = msg;
+            if (msg == WM_CTLCOLORSTATIC && IsReadOnlyEdit(st, ctl)) m = WM_CTLCOLOREDIT;
+            HBRUSH b = theme::OnCtlColor(m, dc, ctl);
+            if (b) return reinterpret_cast<LRESULT>(b);
 
             // Unhandled: still never fall back to the system's light brush.
             SetBkMode(dc, TRANSPARENT);
@@ -717,6 +735,8 @@ void RegisterEnvWarnClass() {
     ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = EnvWarnProc;
+    wc.hIcon = AppIcon();
+    wc.hIconSm = AppIcon();
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = nullptr;   // WM_ERASEBKGND paints appBg; no light flash on show

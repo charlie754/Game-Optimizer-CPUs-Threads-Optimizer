@@ -18,7 +18,7 @@ cl /nologo /EHsc /Od /Zi /std:c++17 /W3 /permissive- /DUNICODE /D_UNICODE /MT ^
    /I"%ROOT%\src" /Fo"objgateb\\" /Fe"gateb_probe.exe" ^
    "%ROOT%\tools\probe\gateb_probe.cpp" ^
    "%ROOT%\src\applier.cpp" "%ROOT%\src\util.cpp" "%ROOT%\src\topology.cpp" ^
-   "%ROOT%\src\config.cpp" "%ROOT%\src\procwatch.cpp" "%ROOT%\src\engine.cpp" ^
+   "%ROOT%\src\config.cpp" "%ROOT%\src\procwatch.cpp" "%ROOT%\src\engine.cpp" "%ROOT%\src\suspender.cpp" "%ROOT%\src\dpc_monitor.cpp" ^
    "%ROOT%\src\games.cpp" ^
    /link /SUBSYSTEM:CONSOLE user32.lib advapi32.lib shell32.lib shlwapi.lib psapi.lib ole32.lib
 set RC=%ERRORLEVEL%

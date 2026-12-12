@@ -22,6 +22,14 @@ constexpr UINT WM_APP_STATUS = WM_APP + 2;   // engine -> UI, "status changed, r
 // Explorer uses the lowest resource id for the app icon, so keep this below the 40000+ menu ids.
 constexpr UINT IDI_APPICON = 101;
 
+// The app's icon, for a window class's hIcon and hIconSm. EVERY top-level window class sets
+// both: a class without them shows Windows' generic window icon in its title bar (the IRQ
+// readout and the First Run wizard did, visual gate round 6c, 2026-12-07). LoadIcon returns a
+// shared icon that is never destroyed.
+inline HICON AppIcon() {
+    return LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APPICON));
+}
+
 enum : UINT {
     IDM_STATUS = 40000,      // disabled, shows the status line
     IDM_SETTINGS,
@@ -31,12 +39,31 @@ enum : UINT {
     IDM_EXIT
 };
 
+// BACKGROUND GAME PAUSE rows in the tray menu: one id per EngineStatus::pausableGames entry, in
+// order, at most kTrayPauseMaxRows of them. A fixed block well clear of the enum above.
+constexpr UINT IDM_BGPAUSE_FIRST = 40100;
+constexpr UINT kTrayPauseMaxRows = 16;
+constexpr UINT IDM_BGPAUSE_LAST  = IDM_BGPAUSE_FIRST + kTrayPauseMaxRows - 1;
+inline bool IsTrayPauseCommand(UINT command) {
+    return command >= IDM_BGPAUSE_FIRST && command <= IDM_BGPAUSE_LAST;
+}
+
 // ---- Tray ------------------------------------------------------------------
 bool TrayInit(HWND hwnd, UINT callbackMsg);
 void TrayShutdown();
 void TrayUpdate(const EngineStatus& st);          // icon state + tooltip
+// The menu also carries, between the status line and Settings: one row per
+// st.pausableGames entry (capped at kTrayPauseMaxRows) - "Pause <exe> (minimize + suspend)" when
+// !paused, "Resume <exe>" when paused, GRAYED when pid == 0 and !paused - and, when
+// st.pauseNotice is non-empty, that sentence as a disabled row.
 void TrayShowMenu(HWND hwnd, const EngineStatus& st, bool startWithWindows);
 void TrayNotify(const std::wstring& title, const std::wstring& text);
+
+// The profile name the menu row `cmdId` stood for, as captured by the LAST TrayShowMenu call
+// (the menu is modal, so that is the menu the click came from). Empty when cmdId is outside
+// IDM_BGPAUSE_FIRST..IDM_BGPAUSE_LAST or beyond the rows that menu had. main.cpp passes a
+// non-empty answer to Engine::RequestPauseToggle.
+std::wstring TrayPauseProfileForCommand(UINT cmdId);
 
 // ---- Core map control ------------------------------------------------------
 // A registered child window class. One cell per logical processor, grouped into a labelled

@@ -17,10 +17,12 @@
 #pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 #include "applier.h"
 #include "config.h"
@@ -29,6 +31,8 @@
 #include "topology.h"
 
 namespace cd {
+
+enum class Descent;
 
 struct GovernedProcess {
     DWORD pid = 0;
@@ -61,6 +65,27 @@ struct GovernedProcess {
     bool extremeSwept = false;
 };
 
+// ---- BACKGROUND GAME PAUSE, as the UI sees it (bgpause_policy.h has the rules) -------------
+
+// A game THIS APP has minimized and suspended and not yet resumed.
+struct PausedGameInfo {
+    std::wstring profile;
+    std::wstring exeName;
+    DWORD pid = 0;                   // the suspended process (the primary target, never a stub)
+    bool manual = false;             // paused from the tray rather than by the automatic rule
+    std::wstring pausedBy;           // the profile whose game was in front; empty when none
+};
+
+// One running game whose profile has pause_in_background on: exactly the rows the tray menu
+// offers "Pause <exe>" / "Resume <exe>" for. Listed in config-file profile order.
+struct PausableGameInfo {
+    std::wstring profile;
+    std::wstring exeName;            // the primary target's basename
+    DWORD pid = 0;                   // the primary target; 0 when no safe target exists right now
+    bool paused = false;             // this app has it suspended
+    bool inFront = false;            // a matched process or descendant owns the foreground this tick
+};
+
 struct EngineStatus {
     bool active = false;             // a profile's game is running
     bool paused = false;
@@ -82,6 +107,30 @@ struct EngineStatus {
     int lastTickMs = 0;              // measured cost of the last tick, for --bench
     std::vector<GovernedProcess> governed;
     std::wstring tooltip;            // pre-rendered, <= 127 chars (NOTIFYICONDATA szTip)
+
+    // BACKGROUND GAME PAUSE. Both vectors are part of StatusEquivalent, so a pause or a resume
+    // always reaches the tray.
+    std::vector<PausedGameInfo> pausedGames;
+    std::vector<PausableGameInfo> pausableGames;
+    // The most recent pause/resume FAILURE as one sentence a user can act on, e.g.
+    // "Could not pause PBZ.exe: access denied - the game runs as administrator and Game Optimizer
+    // does not." Empty when nothing has failed this run. pauseNoticeSeq increases by one every
+    // time a NEW notice is raised (never for a repeat of the same pid instance), so the UI shows
+    // each one exactly once.
+    std::wstring pauseNotice;
+    unsigned pauseNoticeSeq = 0;
+
+    // EXTREME GAME MODE AUTO-OPTIMISATIONS (E1-E3 below). The two Core-0 sample values move on
+    // every sample, so they are deliberately NOT part of StatusEquivalent (they would repaint
+    // the tray every 2 s); the four state fields are.
+    bool core0Hot = false;            // Core0HotState::hot after the last sample (dpc_monitor.h)
+    double core0IsrDpcPct = 0.0;      // that sample's Core-0 ISR+DPC %; 0 when nothing sampled
+    double core0IrqPerSec = 0.0;      // that sample's maximum Core-0 LP IRQ rate
+    bool core0Dodged = false;         // E1: the governing game's mask has Core 0 taken out now
+    bool gameMaskHasCore0 = false;    // the governing game's applied mask currently includes it
+    bool gameMaskCanDodge = false;    // the governing game's mask spans enough physical cores
+    bool gamePriorityRaised = false;  // E2: the governing game's primary process is raised to High
+    int heavyPriorityCapped = 0;      // E3: processes this app lowered from above Normal to Normal
 };
 
 // Pure decision function - no Win32 calls, no side effects. This is the seam the unit
@@ -199,6 +248,87 @@ bool ExtremeSweepEligible(const Config& cfg,
                           const std::set<DWORD>& gameSet,
                           const std::set<DWORD>& selfSet);
 
+// ---------------------------------------------------------------------------
+// EXTREME GAME MODE AUTO-OPTIMISATIONS (v0.7.0)
+// ---------------------------------------------------------------------------
+// Founder ruling 2026-12-04, verbatim: "When User activate Extreme-Game mode, our software should
+// auto-optimize the game base on its environment to reach to goal of maximize game fps and
+// stability. Whatever it helps win". It supersedes the 2026-09-09 "do not dodge DPC" ruling.
+//
+// Applied by the WATCHER only while a profile with extremeMode GOVERNS (it is `matched`, the
+// engine is not paused). Every change is undone when that stops: the profile no longer governs,
+// its game exits, extremeMode is switched off, the engine is paused, or Stop() runs.
+//
+//   E1 CORE-0 DODGE. While ANY profile governs, the watcher calls SampleLpPerf every
+//      kCore0SampleMs (wall clock, not ticks) and feeds Core0Load + UpdateCore0Hot over Core0Lps.
+//      When the governing profile has extremeMode, Core 0 is hot, and ShouldDodgeCore0(topo, ids
+//      of its game mask) holds, the watcher adds a synthetic mask named
+//      "<gameMask> (skip Core 0)" with ids StripCore0Ids(...) to ITS OWN CONFIG COPY and points
+//      that copy's profile gameMask at it before ComputeDesired. STICKY: once dodged it stays
+//      dodged until that game's process instance (pid + creation time) exits or the profile stops
+//      governing - re-pinning a running game every time the interrupts ebb costs more than it
+//      saves. Never written to the shared Config, never saved to disk.
+//   E2 GAME PRIORITY. The governing game's primary process - EngineStatus::gamePid, never its
+//      descendants (anti-cheat services ARE descendants) - is raised to HIGH_PRIORITY_CLASS when
+//      it is below High. Undone by restoring the class it had, and only if it is STILL High: a
+//      user or the game changing it meanwhile wins. A game is NEVER paused while raised: before
+//      SuspendProcessSafe runs on a raised process the watcher undoes E2 first, so the suspend
+//      journal records the game's true original class.
+//   E3 HEAVY CAP. Every process on the heavy mask through rule 3 (explicit heavy entry) or rule 4
+//      (auto-pinned) - NOT the rule 4b sweep, and never an excluded name - whose class is Above
+//      normal or High is lowered to NORMAL_PRIORITY_CLASS while the game governs, and restored by
+//      the same "only if still what we set" rule. Realtime is never touched.
+//
+// Priority changes open a PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION handle and
+// check pid + creation time on that handle before acting (the applier's identity rule). A refusal
+// (anti-cheat, elevated process) is logged ONCE per process instance and not retried that run.
+// ponytail: priority changes are NOT journalled - a crash leaves the changed classes until those
+// processes exit (a priority class dies with its process). Upgrade path: a priority.journal on
+// the suspended.journal pattern, recovered at startup.
+
+// Pure. The synthetic E1 mask name for a game mask name: name + L" (skip Core 0)".
+std::wstring SkipCore0MaskName(const std::wstring& gameMaskName);
+
+// Pure. A null-foreground episode may re-pause only when the engine is running and the current
+// profile still has enabled background-pause settings; mirrors policy rule R1.c3 for the front
+// game's "Pause other games" box.
+bool ShouldRepauseNullForeground(bool enginePaused, const Profile* setting, bool manual,
+                                 const Profile* pauser, const Profile* front = nullptr);
+
+// Pure. True only for a key that is down now and was up in the previous 15 ms poll.
+bool NullForegroundHasNewPress(unsigned previousInput, unsigned currentInput);
+
+// Pure. When a null-foreground episode may decide that no paused game was chosen: 600 ms after
+// the last NULL sample, never more than 10 s after the episode began, or 3 s when the last switch
+// input (inputMs) is more than 2 s older than the episode.
+ULONGLONG NullForegroundDeadline(ULONGLONG startedMs, ULONGLONG lastNullMs, ULONGLONG inputMs);
+
+// Pure. A null-foreground episode keeps a resumed record only when the current foreground pid
+// is the record root or one of its already-validated descendants. A null foreground owns none.
+bool NullForegroundEntryOwnsForeground(DWORD foregroundPid, DWORD recordPid,
+                                       const std::vector<DWORD>& recordDescendants);
+
+// Pure. A NULL foreground resumes nothing. Direct foreground pid matches win over ancestry;
+// otherwise only proven descendants resume their paused roots. Unknown ancestry leaves a paused
+// game paused.
+std::vector<size_t> SelectForegroundResumes(
+    const std::vector<std::pair<DWORD, ULONGLONG>>& paused, DWORD foregroundPid,
+    const std::function<Descent(DWORD, DWORD, ULONGLONG)>& descent);
+
+// Pure. Resolve a synthetic Extreme game mask back to its saved base mask and Core-0-stripped ids.
+bool ResolveExtremeInspectMask(const Config& cfg, const Topology& topo,
+                               const std::wstring& maskName,
+                               std::wstring& baseMaskName,
+                               std::vector<ULONG>& ids);
+
+// Pure. Should E3 lower this priority class? True only for ABOVE_NORMAL_PRIORITY_CLASS and
+// HIGH_PRIORITY_CLASS. Normal, below, idle, Realtime and unknown values: false.
+bool HeavyPriorityNeedsCap(DWORD priorityClass);
+
+// Pure. Should E2 raise this priority class? True for IDLE, BELOW_NORMAL, NORMAL and ABOVE_NORMAL.
+// High, Realtime, 0 (unreadable) and unknown values: false.
+bool GamePriorityNeedsRaise(DWORD priorityClass);
+
 // Pure. The auto-pinned processes AS A LIST OF EXECUTABLES, which is the shape the settings
 // window shows them in: distinct basenames of every GovernedProcess::autoPinned entry,
 // case-insensitively de-duplicated, sorted, with anything in `alreadyListed` removed.
@@ -263,9 +393,24 @@ size_t ExtremeSweptNotAppliedCount(const EngineStatus& st);
 
 // Pure. Builds the tooltip, truncated to 127 chars.
 //   idle      "Game Optimizer - idle"
-//   active    "Overwatch: Cache no SMT - 4 apps on Freq"
-//   degraded  "Overwatch: Cache no SMT - 2 of 6 apps blocked"
+//   active    "Overwatch: Cache no SMT - 4 processes on Freq"
+//   degraded  "Overwatch: Cache no SMT - 2 of 6 processes not moved"
+// While games are paused, PausedTooltipSuffix (bgpause_policy.h) over pausedGames[].exeName is
+// appended BEFORE the truncation, in every one of the three shapes:
+//   "Overwatch: Cache - 4 processes on Freq (PBZ paused)"   "Game Optimizer - idle (PBZ paused)"
 std::wstring BuildTooltip(const EngineStatus& st);
+
+#ifdef CD_TESTS
+enum NullForegroundInputKey {
+    NullForegroundLeftButton = 1u << 0,
+    NullForegroundRightButton = 1u << 1,
+    NullForegroundMiddleButton = 1u << 2,
+    NullForegroundMenu = 1u << 3,
+    NullForegroundTab = 1u << 4,
+    NullForegroundLeftWin = 1u << 5,
+    NullForegroundRightWin = 1u << 6
+};
+#endif
 
 class Engine {
 public:
@@ -282,6 +427,10 @@ public:
     void Start(HWND notifyHwnd, UINT notifyMsg);
 
     // Clears every applied mask, joins the watcher, truncates the journal.
+    // ALSO RESUMES EVERY GAME THIS APP SUSPENDED (ResumeReason::Shutdown, windows left
+    // minimized), after the join and before the CPU-set clear, so Exit, WM_QUERYENDSESSION and
+    // WM_ENDSESSION can never leave a game frozen. A resume that fails keeps its
+    // suspended.journal record for the next launch's RecoverSuspendedFromJournal.
     // Safe to call more than once - the second call repeats the clear and the truncate; it
     // is not a no-op. MUST be called while the program is still running: it reaches the
     // journal lock, the log lock and the config-dir string, all of which are function-local
@@ -291,14 +440,61 @@ public:
 
     void SetConfig(const Config& c);
     void SetTopology(const Topology& t);
-    void SetPaused(bool paused);      // clears all masks while paused
+    void SetPaused(bool paused);      // clears all masks while paused, AND resumes every game this
+                                      // app suspended (ResumeReason::EnginePaused); nothing is
+                                      // paused automatically while the app itself is paused
     bool IsPaused() const;
 
     EngineStatus GetStatus() const;
+    // Refresh foreground ownership for enabled Pause rows before the tray takes focus.
+    EngineStatus GetTrayStatus() const;
+
+    // BACKGROUND GAME PAUSE, manual. Called from the UI thread (tray menu); it NEVER touches the
+    // target process itself. It queues the request under mu and signals the watcher's fast-path
+    // event, and the WATCHER executes it: a paused game is resumed with ResumeMode::Force and its
+    // windows restored (and is then held off the automatic rule until it owns the foreground -
+    // PauseTimers::manualHold); a running game whose profile has pause_in_background on is paused
+    // at once (no pause_delay_ms), recorded as manual. A name that matches no such profile, or a
+    // game with no safe target, is logged and ignored. When no watcher is running (tests,
+    // --bench) the next TickOnce executes the queue.
+    void RequestPauseToggle(const std::wstring& profileName);
 
     // Runs exactly one tick on the CALLING thread, for --bench and for tests.
     // Returns the tick cost in milliseconds.
     int TickOnce();
+
+#ifdef CD_TESTS
+    // TEST-ONLY SEAM for E1 (only tools\build-tests.bat and the Gate B harnesses define CD_TESTS).
+    // -1 (the default) = measure Core 0 with SampleLpPerf as production does; 0 = treat Core 0 as
+    // cold; 1 = treat it as hot. Applied on the next tick; it replaces the measured hot/cold state
+    // and nothing else, so the dodge decision itself (extremeMode, ShouldDodgeCore0, stickiness)
+    // runs exactly as in production.
+    void SetCore0HotForTests(int hot);
+
+    // TEST-ONLY seam: make the next `count` watcher snapshots report failure.
+    void SetSnapshotFailForTests(int count);
+    int SnapshotFailRemainingForTests() const;
+
+    // TEST-ONLY SEAM for the double-suspend regression: call ExecutePause for the cached target
+    // while holding tickMu, as the tray pause path does after it has selected the target.
+    bool PauseAgainForTests(const std::wstring& profileName);
+
+    // TEST-ONLY seam for the 15 ms null-foreground poll. A non-negative mask supplies the
+    // current key-down state; -1 restores GetAsyncKeyState. The edge detector remains in the
+    // engine so held keys do not release a latch.
+    void SetNullForegroundInputForTests(int mask);
+
+    // TEST-ONLY seam for null-foreground ownership. -1 restores GetForegroundWindow(); 0 forces
+    // a NULL foreground; any other value supplies the foreground pid.
+    void SetNullForegroundForegroundForTests(int pid);
+
+    // TEST-ONLY seam for the null-foreground timeout latch.
+    bool NullForegroundLatchedForTests() const;
+
+    // TEST-ONLY seam: run the watcher's fast path once on the calling thread, as a foreground
+    // change or a tray toggle does between ticks.
+    void FastPathOnceForTests();
+#endif
 
     // Cost of the most recent tick in MICROSECONDS, from QueryPerformanceCounter.
     // The millisecond figure above cannot measure a tick at all: GetTickCount64 advances

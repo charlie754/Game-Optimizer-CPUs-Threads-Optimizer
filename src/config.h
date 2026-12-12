@@ -75,6 +75,28 @@ struct Profile {
     // profile list: used profiles first, newest at the top, a separator, then the rest.
     ULONGLONG lastUsed = 0;
 
+    // BACKGROUND GAME PAUSE - see bgpause_policy.h. OFF BY DEFAULT and that default is a hard
+    // product rule: suspending an online or anti-cheat-protected game can disconnect it or trip
+    // the anti-cheat. INI keys, all in the profile's own section:
+    //   pause_in_background   - 0/1, default 0. Auto-pause (minimize + suspend) this game while
+    //                           another enabled profile's game owns the foreground, AND allow the
+    //                           tray's manual Pause for it. The ONLY one of these with a checkbox.
+    //   pause_other_games     - 0/1, default 0. Automatic pause needs both this key on the
+    //                           foreground profile and pause_in_background on the paused profile.
+    //   pause_minimize        - 0/1, default 1. Minimize its windows before suspending, which
+    //                           releases its DWM / HDR swapchain composition.
+    //   pause_lower_priority  - 0/1, default 1. BELOW_NORMAL while paused, restored on resume.
+    //   resume_on_fg_exit     - 0/1, default 1. Auto-resume when the game that caused the pause
+    //                           exits (and no other governed game is in front).
+    // All five are always written on save, so a hand-editor can see them.
+    bool pauseInBackground = false;
+    bool pauseMinimize = true;
+    bool pauseLowerPriority = true;
+    bool resumeOnFgExit = true;
+    // Founder decision D13: the active profile may pause other games automatically.
+    // INI key: pause_other_games (0/1, default 0; always written on save).
+    bool pauseOthers = false;
+
     // GPU isolation - per-profile overrides. Empty/absent means inherit from global [gpus] section.
     std::wstring gameGpu;      // adapter key if this profile should override the global game GPU
     std::wstring heavyGpu;     // adapter key if this profile should override the global background GPU
@@ -97,6 +119,21 @@ struct Config {
     // Opt-out belongs to the V-Cache startup section only; Game Mode still reports itself.
     // True here also keeps the warning for older configs that have no preference key yet.
     bool showVCacheWarning = true;
+
+    // BACKGROUND GAME PAUSE timings, [general] section, always written on save:
+    //   pause_delay_ms          - default 1500, clamped to 0..60000 by ValidateAndRepair. How
+    //                             long another governed game must hold the foreground
+    //                             CONTINUOUSLY before a pausable game is paused, so a quick
+    //                             Alt-Tab or a notification never suspends anything. RESUME
+    //                             NEVER WAITS FOR THIS - it is immediate.
+    //   pause_minimize_wait_ms  - default 150, clamped to 0..2000. The settle wait between
+    //                             minimizing and suspending, for DWM to detach the swapchain.
+    // A value outside its range is clamped (and reported by ValidateAndRepair), never rejected.
+    int  pauseDelayMs = 1500;
+    int  pauseMinimizeWaitMs = 150;
+    // Core-0 driver interrupt warning threshold, [general], always written on save. Clamped to
+    // 5..95 by ValidateAndRepair; the hot leave percentage is half this value.
+    int  dpcWarnThresholdPct = 15;
 
     std::wstring topologySignature;       // guards stale CPU Set Ids - see topology.h
     std::vector<Mask> masks;

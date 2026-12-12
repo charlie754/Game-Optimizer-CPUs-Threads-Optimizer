@@ -44,10 +44,16 @@ blocks it, blocks the game, or bans the user.
 
 **Design decisions taken specifically to minimise this**
 1. **No code ever enters a game process.** No DLL injection, no hooks, no overlay, no
-   `WriteProcessMemory`, no driver, no kernel component. The only thing the app does to a
-   game is call a documented Win32 scheduling API on a handle.
+   `WriteProcessMemory`, no driver, no kernel component. With Extreme game mode and background
+   game pause both off (the default), the only thing the app does to a game is call a documented
+   Win32 scheduling API on a handle.
 2. **Minimum access rights.** `OpenProcess` requests only
-   `PROCESS_SET_LIMITED_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION`. It never requests
+   `PROCESS_SET_LIMITED_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION`, plus, for two
+   opt-in features (v0.7.0), `PROCESS_SET_INFORMATION` (Extreme game mode, to change priorities) and
+   `PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION` (background game pause). Background game pause
+   suspends the game's process through the undocumented `NtSuspendProcess`, which an anti-cheat may
+   well treat as tampering: it is off by default and the app warns against using it on protected
+   games. The app never requests
    `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_VM_OPERATION` or `PROCESS_ALL_ACCESS` —
    those are the rights that read as memory tampering.
 3. **Anti-cheat services are on the default exclusion list**, so the app does not call

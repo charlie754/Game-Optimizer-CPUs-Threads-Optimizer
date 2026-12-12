@@ -22,6 +22,8 @@
 
 #include "ui.h"
 #include "engine.h"
+#include "bgpause_text.h"
+#include "procwatch.h"
 #include "util.h"
 #include "theme.h"
 
@@ -40,6 +42,7 @@ HICON g_iconActive      = nullptr;
 bool  g_added           = false;
 bool  g_lastActive      = false;
 std::wstring g_lastTip;
+std::vector<std::wstring> g_pauseProfiles;
 
 constexpr UINT kTrayIconId = 1;
 
@@ -288,15 +291,38 @@ void TrayUpdate(const EngineStatus& st) {
 void TrayShowMenu(HWND hwnd, const EngineStatus& st, bool startWithWindows) {
     if (!hwnd) return;
 
+    g_pauseProfiles.clear();
+
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
     const std::wstring status = EscapeAmpersands(StatusText(st));
     AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, IDM_STATUS, status.c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    const size_t pauseCount =
+        st.pausableGames.size() < kTrayPauseMaxRows
+            ? st.pausableGames.size()
+            : static_cast<size_t>(kTrayPauseMaxRows);
+    for (size_t i = 0; i < pauseCount; ++i) {
+        const PausableGameInfo& game = st.pausableGames[i];
+        g_pauseProfiles.push_back(game.profile);
+        const UINT cmdId = IDM_BGPAUSE_FIRST + static_cast<UINT>(i);
+        const UINT flags = TrayPauseRowEnabled(game) ? MF_STRING
+                                                     : MF_STRING | MF_GRAYED | MF_DISABLED;
+        const std::wstring row = EscapeAmpersands(TrayPauseRowText(game));
+        AppendMenuW(menu, flags, cmdId, row.c_str());
+    }
+    if (!st.pauseNotice.empty()) {
+        const std::wstring notice = EscapeAmpersands(TrayNoticeRowText(st.pauseNotice));
+        AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, IDM_STATUS, notice.c_str());
+    }
+    if (pauseCount > 0 || !st.pauseNotice.empty())
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
     AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"&Settings...");
     AppendMenuW(menu, MF_STRING | (st.paused ? MF_CHECKED : MF_UNCHECKED), IDM_PAUSE,
-                st.paused ? L"&Resume" : L"&Pause");
+                TrayAppPauseText(st.paused));
     AppendMenuW(menu, MF_STRING | (startWithWindows ? MF_CHECKED : MF_UNCHECKED),
                 IDM_STARTUP, L"Start with &Windows");
     AppendMenuW(menu, MF_STRING, IDM_OPENFOLDER, L"&Open config folder");
@@ -310,12 +336,23 @@ void TrayShowMenu(HWND hwnd, const EngineStatus& st, bool startWithWindows) {
     // popup never receives the click that should dismiss it, and without the trailing
     // WM_NULL the menu can stay up after the user clicks away. Documented on
     // TrackPopupMenu; the tray has produced this bug for thirty years.
+    //
+    // Refresh the foreground cache before taking focus, including any switch that happened
+    // while the menu was being built. The suspender reads that cache while our popup is in front.
+    GetForegroundPid();
     SetForegroundWindow(hwnd);
     TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
                    pt.x, pt.y, 0, hwnd, nullptr);
     PostMessageW(hwnd, WM_NULL, 0, 0);
 
     DestroyMenu(menu);
+}
+
+std::wstring TrayPauseProfileForCommand(UINT cmdId) {
+    if (!IsTrayPauseCommand(cmdId)) return std::wstring();
+    const size_t index = static_cast<size_t>(cmdId - IDM_BGPAUSE_FIRST);
+    if (index >= g_pauseProfiles.size()) return std::wstring();
+    return g_pauseProfiles[index];
 }
 
 void TrayNotify(const std::wstring& title, const std::wstring& text) {

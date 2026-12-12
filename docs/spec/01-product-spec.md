@@ -50,7 +50,9 @@ Explicitly not aimed at: per-thread micro-placement, servers, or laptops on batt
   written through Windows' own per-application setting, which picks the GPU an application
   uses the next time it starts. It places no threads. See "GPU Assignment" in the
   [README](../../README.md#gpu-assignment).
-- Priority classes, I/O priority, power plans. CPU Sets only.
+- Priority classes, I/O priority, power plans. CPU Sets only. v0.7.0 adds two opt-in
+  exceptions: Extreme game mode raises the game to High and caps heavy apps at Normal, and a game
+  paused by background game pause is below normal until it resumes. See "Extreme game mode" and "Background game pause" in the [README](../../README.md#background-game-pause).
 - Any call to `SetProcessAffinityMask`. Never called — a hard product rule, not a
   preference. Rationale in [architecture §4](02-architecture.md).
 - Overlays, hooks, injected DLLs, kernel drivers. Nothing touches a game's address space.
@@ -178,11 +180,16 @@ Quiet by default. No toasts unless the user turns them on.
 
 **Tray tooltip is the whole status UI:**
 - Idle — `Game Optimizer - idle`
-- Active — `Overwatch: Cache no SMT · 4 apps on Freq`
-- Degraded — `Overwatch: Cache no SMT · 2 of 6 apps blocked (access denied)`
+- Active — `Overwatch: Cache no SMT - 4 processes on Freq`
+- Degraded — `Overwatch: Cache no SMT - 2 of 6 processes not moved`
+- Counts are of processes, not apps (founder decision 2026-12-07, "Say processes"); the
+  Profiles page breaks the same counts down per app.
+- While background game pause holds a game, the text ends with ` (<game> paused)`, or
+  ` (<n> games paused)` for more than one.
 
-**Tray menu:** status line (disabled) · Settings… · Pause/Resume · Start with Windows (✓) ·
-Open config folder · Exit. Double-click opens Settings.
+**Tray menu:** status line (disabled) · one Pause or Resume row per game set up for background
+pause · the last pause notice (disabled) · Settings… · Pause/Resume Game Optimizer · Start with
+Windows (✓) · Open config folder · Exit. Double-click opens Settings.
 
 **Settings** is one resizable window: profiles list · selected-profile editor with a *Pick
 from running processes* dialog · the auto-pin rule · the interactive core map · general

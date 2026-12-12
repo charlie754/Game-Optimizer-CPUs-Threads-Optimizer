@@ -12,7 +12,7 @@ cl /nologo /EHsc /Od /Zi /std:c++17 /W3 /permissive- /DUNICODE /D_UNICODE /DCD_T
    /I"%ROOT%\src" /Fo"objtest\\" /Fe"cd_tests.exe" ^
    "%ROOT%\tests\test_main.cpp" ^
    "%ROOT%\src\topology.cpp" "%ROOT%\src\config.cpp" "%ROOT%\src\util.cpp" ^
-   "%ROOT%\src\engine.cpp" "%ROOT%\src\procwatch.cpp" "%ROOT%\src\applier.cpp" ^
+   "%ROOT%\src\engine.cpp" "%ROOT%\src\suspender.cpp" "%ROOT%\src\dpc_monitor.cpp" "%ROOT%\src\procwatch.cpp" "%ROOT%\src\applier.cpp" ^
    "%ROOT%\src\games.cpp" ^
    "%ROOT%\src\banner_host.cpp" ^
    "%ROOT%\src\online_banner.cpp" "%ROOT%\src\online_banner_machine.cpp" "%ROOT%\src\online_banner_client.cpp" ^
