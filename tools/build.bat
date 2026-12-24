@@ -1,7 +1,7 @@
 @echo off
 REM Full build.  Produces build\GameOptimizer.exe
 setlocal enabledelayedexpansion
-set "VCVARS=D:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set "VCVARS=F:\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" ( echo ERROR: vcvars64.bat not found at "%VCVARS%" & exit /b 90 )
 call "%VCVARS%" >nul 2>&1
 call "%~dp0sdkbin.bat"
@@ -21,7 +21,7 @@ if errorlevel 1 (
   exit /b !RC!
 )
 pushd "%ROOT%\build"
-cl /nologo /EHsc /O2 /std:c++17 /W3 /permissive- /DUNICODE /D_UNICODE /MT ^
+cl /nologo /EHsc /O2 /std:c++17 /utf-8 /W3 /permissive- /DUNICODE /D_UNICODE /MT ^
    /I"%ROOT%\src" /Fo"obj\\" /Fe"GameOptimizer.exe" !SRCS! "%ROOT%\build\GameOptimizer.res" ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:"%ROOT%\src\GameOptimizer.manifest" ^
    user32.lib shell32.lib gdi32.lib advapi32.lib comctl32.lib ole32.lib shlwapi.lib psapi.lib comdlg32.lib msimg32.lib cfgmgr32.lib pdh.lib version.lib ^
