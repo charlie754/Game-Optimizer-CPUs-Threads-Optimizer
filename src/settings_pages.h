@@ -16,8 +16,8 @@ namespace cd {
 // v0.5.6, operator request: "Core map" became "CPU Core Map", and "GPU Assignment" - the old separate
 // GPU window, now a tab - sits between it and "Settings". Founder decision 2026-12-06, "Rename to
 // Settings": the fourth tab reads "Settings", no longer "Setting".
-inline const wchar_t* kSettingsPageLabels[] = {
-    L(TabProfiles), L(TabCoreMap), L(TabGpuAssignment), L(TabSettings)
+inline const StringId kSettingsPageLabels[] = {
+    TabProfiles, TabCoreMap, TabGpuAssignment, TabSettings
 };
 
 }  // namespace cd

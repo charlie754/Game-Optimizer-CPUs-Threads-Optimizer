@@ -5745,7 +5745,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // and kTabGap between them the bar needs 372 px plus the Profiles count badge,
                 // against 880.
                 for (int i = 0; i < PAGE_COUNT; ++i)
-                    theme::TabBarAddItem(st->hNav, IDC_NAV_PROFILES + i, kSettingsPageLabels[i]);
+                    theme::TabBarAddItem(st->hNav, IDC_NAV_PROFILES + i, L(kSettingsPageLabels[i]));
                 theme::TabBarSetSelected(st->hNav, IDC_NAV_PROFILES);
             } else {
                 // Read GetLastError before anything else can overwrite it. Without a
@@ -5755,7 +5755,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LogLine(L"[settings] the tab bar could not be created "
                         L"(class %s), gle=%lu", theme::kTabBarClass, gle);
                 for (int i = 0; i < PAGE_COUNT; ++i) {
-                    st->hNavBtn[i] = Mk(hwnd, L"BUTTON", kSettingsPageLabels[i],
+                    st->hNavBtn[i] = Mk(hwnd, L"BUTTON", L(kSettingsPageLabels[i]),
                                         BS_OWNERDRAW | WS_TABSTOP, IDC_NAV_PROFILES + i);
                     SetButtonKind(st->hNavBtn[i], i == 0 ? theme::ButtonKind::Primary
                                                          : theme::ButtonKind::Ghost);
@@ -5764,7 +5764,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             // Every page heading is its tab's label from settings_pages.h, so "matches the tab
             // character for character" (see hGenHdr below) holds by construction.
-            st->hProfHdr  = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_PROFILES], SS_LEFT, -1);
+            st->hProfHdr  = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_PROFILES]), SS_LEFT, -1);
             // CREATED HERE, BEFORE THE SEARCH BOX AND THE LIST, BECAUSE CREATION ORDER IS
             // TAB ORDER. This window runs IsDialogMessageW (see RunModalLoop), which walks
             // Z-order, and Z-order is the order controls are created in. The button is drawn
@@ -5927,7 +5927,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                      SS_LEFT, IDC_BGPAUSE_WARNING);
             if (st->hBgPauseWarning) ShowWindow(st->hBgPauseWarning, SW_HIDE);
 
-            st->hMapHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_COREMAP], SS_LEFT, -1);
+            st->hMapHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_COREMAP]), SS_LEFT, -1);
             st->hTopoText = Mk(hwnd, L"STATIC", TopologyBlock(*st->topo).c_str(),
                                SS_LEFT, -1);
             st->hMapMaskLbl = Mk(hwnd, L"STATIC", L(LblEditingMask), SS_LEFT, -1);
@@ -5974,7 +5974,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // window holding the whole tab (gpuwindow.cpp): created HIDDEN, holding controls
             // only, and reading nothing until SwitchPage activates it - so opening Settings costs
             // no GPU enumeration and shows no GPU notice on any other tab.
-            st->hGpuHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GPU], SS_LEFT, -1);
+            st->hGpuHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_GPU]), SS_LEFT, -1);
             st->hGpuPanel = CreateGpuPanel(hwnd, IDC_GPU_PANEL);
             if (!st->hGpuPanel) {
                 // Read GetLastError before anything else can overwrite it. The tab still exists.
@@ -5990,7 +5990,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // A heading that still said "General" under a tab that says "Settings" is the
             // same class of defect as a control whose label and action name different
             // objects - the user cannot tell whether they are on the page they clicked.
-            st->hGenHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GENERAL], SS_LEFT, -1);
+            st->hGenHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_GENERAL]), SS_LEFT, -1);
             st->hStartup = Mk(hwnd, L"BUTTON", L(LblStartWithWindows),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_STARTUP);
             st->hNotify = Mk(hwnd, L"BUTTON", L(LblNotifications),
