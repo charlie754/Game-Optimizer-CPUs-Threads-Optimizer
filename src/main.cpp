@@ -268,7 +268,7 @@ void CreateProfileForGame(const std::wstring& exe) {
     LogLine(L"[main] created profile '%s' for %s on mask '%s'", p.name.c_str(), exe.c_str(),
             p.gameMask.c_str());
     if (g_cfg.notifications) {
-        TrayNotify(kAppTitle, p.name + L" is now managed on " + p.gameMask + L".");
+        TrayNotify(kAppTitle, F(NotifyGameManagedFmt, p.name, p.gameMask));
     }
 }
 
@@ -1058,7 +1058,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
         startupFailure = Widen(e.what());
     } catch (...) {
         g_topoOk       = false;
-        startupFailure = L"unknown exception during startup";
+        startupFailure = L(MsgStartupUnknownException);
     }
     if (!startupFailure.empty()) {
         LogLine(L"[main] startup failed: %s", startupFailure.c_str());
@@ -1066,9 +1066,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     }
 
     // ---- UI language: system default, honoured override from config.ini --------------
-    // language == 1 means the user picked Russian in Settings; anything else follows the
-    // system UI language. Set before any window or tray text is shown.
-    SetLanguage(g_cfg.language == 1 ? Lang::Russian : DetectSystemLanguage());
+    // language == 1 means the user picked Russian in Settings, 0 means English, and -1
+    // (the default) follows the system UI language. Set before any window or tray text is shown.
+    SetLanguage(g_cfg.language == 1 ? Lang::Russian
+                : g_cfg.language == 0 ? Lang::English
+                                      : DetectSystemLanguage());
     LogLine(L"[main] UI language: %s", LangName(CurrentLanguage()));
 
     // ---- --bench: measure and leave, no tray icon ---------------------------
@@ -1103,7 +1105,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
         std::wstring msg =
             L(MsgCouldNotReadTopology);
         if (!g_topoError.empty())    msg += L"\n\nDetail: " + g_topoError;
-        if (!startupFailure.empty()) msg += L"\n\nDetail: " + startupFailure;
+        if (!startupFailure.empty()) msg += L(MsgStartupDetailPrefix) + startupFailure;
         MessageBoxW(g_hwnd, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
     }
 

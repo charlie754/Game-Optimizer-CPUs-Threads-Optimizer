@@ -1,4 +1,4 @@
-﻿// Game Optimizer - unit-test harness.
+// Game Optimizer - unit-test harness.
 //
 // Every expectation in this file is written from the header comments in src\topology.h,
 // src\config.h, src\engine.h and src\procwatch.h. No implementation .cpp was read while
@@ -4352,7 +4352,7 @@ void Test_V10_AddMaskCaptionIsNotAValidMaskName() {
     // THE CONSTANT ITSELF, not a copy of its text. A literal-only test keeps passing after
     // someone rewords the row, which is the exact drift the shared constant exists to prevent -
     // so the caption is asserted both ways, and the pair fails the day they stop agreeing.
-    CHECK(v(cd::kAddMaskEntryCaption) == reserved);
+    CHECK(v(cd::AddMaskEntryCaption().c_str()) == reserved);
     CHECK(v(L"Add mask...") == reserved);
     // Case-insensitively: FindMask, the merge and every other name comparison in this program
     // use IEquals, so "add mask..." and "Add mask..." are one name to all of them.

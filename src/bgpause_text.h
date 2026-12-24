@@ -43,16 +43,14 @@ inline std::wstring BuildPauseNotice(const std::wstring& exeName, SuspendResult 
         return F(BgPauseDidNotPauseMinimizeFailed, exeName);
     }
     if (result == SuspendResult::OpenFailed) {
-        return F(BgPauseCouldNotPauseOpenFailed, exeName) +
-               std::to_wstring(lastError) + L".";
+        return F(BgPauseCouldNotPauseOpenFailed, exeName, std::to_wstring(lastError));
     }
     return F(BgPauseCouldNotPauseGeneric, exeName) + L": " + SuspendResultName(result) + L".";
 }
 
 inline std::wstring BuildResumeFailureNotice(const std::wstring& exeName,
                                              SuspendResult result) {
-    return F(BgPauseCouldNotResumeGeneric, exeName, SuspendResultName(result)) +
-           L": retry from the tray or end the game.";
+    return F(BgPauseCouldNotResumeGeneric, exeName, SuspendResultName(result));
 }
 
 inline const wchar_t* BgPauseCheckboxText() {
@@ -69,13 +67,11 @@ inline const wchar_t* BgPauseCheckboxText() {
 // (the [M] derivation above FormatExtremeStatus in settings.cpp). Test BE3b holds both texts to
 // 116 characters with a 30-character exe name: 128 less a word-wrap allowance.
 inline std::wstring AutoPinOnHoldText(const std::wstring& game) {
-    return F(BgPauseAutoPinOnHoldNotFront, game) +
-           L" Tagged ones stay put.";
+    return F(BgPauseAutoPinOnHoldNotFront, game);
 }
 
 inline std::wstring AutoPinGamePausedText(const std::wstring& game) {
-    return F(BgPauseAutoPinGamePaused, game) +
-           L" Its CPU sets and AUTO apps are kept.";
+    return F(BgPauseAutoPinGamePaused, game);
 }
 
 inline bool ProfileGamePausedByOptimizer(const EngineStatus& s,

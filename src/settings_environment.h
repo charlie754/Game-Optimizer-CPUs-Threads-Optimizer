@@ -26,8 +26,7 @@ inline const wchar_t* AmdVCacheComponentStateText(AmdVCacheServiceState state) {
 }
 
 inline std::wstring FormatAmdVCacheEnvironmentStatus(AmdVCacheServiceState state) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer: ") +
-           AmdVCacheComponentStateText(state);
+    return std::wstring(L(EnvVCachePrefix)) + AmdVCacheComponentStateText(state);
 }
 
 // ONLY THE SERVICE IS REPORTED, AND THE OMISSION OF THE DRIVER IS DELIBERATE - do not
@@ -43,7 +42,7 @@ inline std::wstring FormatAmdVCacheEnvironmentStatus(AmdVCacheServiceState state
 // word "service" read as one phrase, and "service" appears exactly once.
 inline std::wstring FormatAmdVCacheComponentsEnvironmentStatus(
     AmdVCacheServiceState serviceState) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): ") +
+    return std::wstring(L(EnvVCacheServicePrefix)) +
            AmdVCacheComponentStateText(serviceState);
 }
 
@@ -75,7 +74,7 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
     const wchar_t* component, const wchar_t* serviceName,
     AmdVCacheServiceState state, int configuredStart) {
     std::wstring line = std::wstring(component) + L" (" + serviceName + L"): " +
-                        AmdVCacheComponentStateText(state) + L", start type " +
+                        AmdVCacheComponentStateText(state) + L(EnvStartTypeWord) +
                         ServiceStartTypeText(configuredStart);
     if (AmdVCacheRestartRequired(state, configuredStart)) line += L(EnvRestartRequired);
     return line;
@@ -87,14 +86,15 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
 // build, which is why the composition lives here where a test can see it.
 inline std::wstring FormatAmdVCacheServiceEnvironmentLine(AmdVCacheServiceState state,
                                                           int configuredStart) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer ") +
-           FormatAmdVCacheComponentEnvironmentLine(L"service", L"amd3dvcacheSvc", state,
-                                                   configuredStart);
+    std::wstring line = std::wstring(L(EnvVCacheServicePrefix)) +
+                        AmdVCacheComponentStateText(state) + L(EnvStartTypeWord) +
+                        ServiceStartTypeText(configuredStart);
+    if (AmdVCacheRestartRequired(state, configuredStart)) line += L(EnvRestartRequired);
+    return line;
 }
 
 inline std::wstring AmdVCacheRunningEffectText() {
-    return L"It normally parks the non-cache CCD while a game is running. While that CCD "
-           L"is parked, a background mask pointing at it is effectively inert.";
+    return L(EnvVCacheRunningEffect);
 }
 
 }  // namespace cd

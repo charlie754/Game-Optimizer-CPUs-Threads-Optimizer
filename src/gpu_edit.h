@@ -12,40 +12,39 @@
 #include <vector>
 
 #include "gpu_pref.h"
+#include "lang.h"
 
 namespace cd {
 
 // Why a guarded write did not happen, in the words the result dialog uses. `error` is the Windows error
 // code the write reported, or 0.
 inline std::wstring GuardedReason(GuardedWriteResult g, unsigned long error) {
-    const std::wstring code = error ? L" (error " + std::to_wstring(error) + L")" : std::wstring();
+    const std::wstring code = error ? F(GpuEditErrorSuffixFmt, std::to_wstring(error)) : std::wstring();
     switch (g) {
         case GuardedWriteResult::Written:
             return std::wstring();
         case GuardedWriteResult::Changed:
-            return L"it changed after it was read, so it was left alone";
+            return L(GpuEditRefusedChanged);
         case GuardedWriteResult::CheckUnreadable:
-            return L"it could not be read again to check that nothing had changed, so it was left alone";
+            return L(GpuEditRefusedCheckUnreadable);
         case GuardedWriteResult::NotCommitted:
             // [M] txprobe2: a write by another handle to this same value between the check and the commit made
             // CommitTransaction fail with 6704, "the Transaction has already been aborted"; [M] txprobe3: so did a
             // write to ANY other value of this key after the transacted change. A transaction timing out is aborted
             // too, so the cause is said as likely, never as certain.
             if (error == 6704)
-                return L"Windows cancelled the change (error 6704) - most likely another program changed Windows' GPU "
-                       L"settings at the same moment - so it was left alone";
-            return L"Windows did not complete the change" + code + L", so it was left alone";
+                return L(GpuEditRefusedNotCommitted6704);
+            return F(GpuEditRefusedNotCommittedFmt, code);
         case GuardedWriteResult::Unavailable:
-            return L"Windows could not start a protected change" + code + L", so it was left alone";
+            return F(GpuEditRefusedUnavailableFmt, code);
         case GuardedWriteResult::NoLongerAllowed:
             // v0.5.7: asked only for a row Auto assign ticked, whose check is Auto assign's own rule read again inside the
             // write. That check says no for a sibling pinned to the main GPU, AND for a read of Windows' GPU preferences
             // that could not see everything or another version's value that could not be read; the result does not say
             // which, so the text names both and asserts neither. [A] which one a real refusal was is not recorded.
-            return L"another version of it may now be pinned to the main GPU, or Windows' GPU settings could not all "
-                   L"be read again, so it was left alone; tick it by hand to change it anyway";
+            return L(GpuEditRefusedNoLongerAllowed);
         default:
-            return L"Windows refused the change" + code + L", so it was left alone";
+            return F(GpuEditRefusedDefaultFmt, code);
     }
 }
 
@@ -128,8 +127,7 @@ inline std::vector<GpuEditResult> RunGpuEdits(const std::vector<GpuEditItem>& it
     bool stopped = false;
     // Why nothing after a stop was tried. The restore file is the original reason; v0.5.8 adds the one
     // E5 names, and the two must not be confused in a result.
-    std::wstring stopReason = L"not tried: the restore file could not record the change before it, so nothing "
-                              L"more was changed";
+    std::wstring stopReason = L(GpuEditStopRestore);
     for (size_t k = 0; k < items.size(); ++k) {
         const GpuEditItem& it = items[k];
         GpuEditResult& res = out[k];
@@ -192,8 +190,8 @@ inline std::vector<GpuEditResult> RunGpuEdits(const std::vector<GpuEditItem>& it
                 res.reason = GuardedReason(GuardedWriteResult::Changed, 0);
             } else {
                 res.outcome = GpuEditOutcome::AlreadyDone;
-                res.reason = removing ? L"it has no GPU assignment to remove, so nothing was written"
-                                      : L"it already has exactly that setting, so nothing was written";
+                res.reason = removing ? L(GpuEditNoAssignmentToRemove)
+                                      : L(GpuEditAlreadyExactly);
             }
             show(res);
         } else {
@@ -215,10 +213,10 @@ inline std::vector<GpuEditResult> RunGpuEdits(const std::vector<GpuEditItem>& it
                 present = ops.read(it.exePath, now, unreadable);
                 if (unreadable) {
                     res.outcome = GpuEditOutcome::Unconfirmed;
-                    res.reason = L"changed, but it could not be read back";
+                    res.reason = L(GpuEditChangedUnreadableBack);
                 } else if (deleting ? present : (!present || now != after)) {
                     res.outcome = GpuEditOutcome::Unconfirmed;
-                    res.reason = L"changed, but a different value reads back";
+                    res.reason = L(GpuEditChangedDifferentBack);
                 } else {
                     res.outcome = GpuEditOutcome::Done;
                 }
@@ -242,8 +240,7 @@ inline std::vector<GpuEditResult> RunGpuEdits(const std::vector<GpuEditItem>& it
             std::wstring why;
             if (ops.cudaRow(k, why) == GpuRowGate::StopRun) {
                 stopped = true;
-                stopReason = L"not tried: which GPU CUDA uses was changed for an application before it and "
-                             L"could not be put back, so nothing more was changed";
+                stopReason = L(GpuEditStopCudaNotPutBack);
             }
         }
         if (ops.afterRow) ops.afterRow();
@@ -278,11 +275,11 @@ inline GpuPrepareVerdict PrepareVerdict(const std::wstring& listedChoice, bool p
 inline std::wstring PrepareRefusalReason(GpuPrepareVerdict v) {
     switch (v) {
         case GpuPrepareVerdict::Unreadable:
-            return L"its current value could not be read, so it was left alone";
+            return L(GpuEditRefusedPrepareUnreadable);
         case GpuPrepareVerdict::ChangedSinceListed:
-            return L"its GPU setting changed after the list was shown, so it was left alone";
+            return L(GpuEditRefusedPrepareChanged);
         case GpuPrepareVerdict::NotEditable:
-            return L"its current value is in a form this does not edit, so it was left alone";
+            return L(GpuEditRefusedPrepareNotEditable);
         default:
             return std::wstring();
     }
@@ -369,11 +366,8 @@ inline std::wstring FormatUnfinishedNotice(const std::vector<UnfinishedRecord>& 
     // "LEFT ITS RECORD BEHIND", NOT "STOPPED": a change that finished but could not delete its record leaves the same
     // file, and the notice cannot tell the two apart (adversarial review, round 6).
     std::wstring s = records.size() == 1
-                         ? std::wstring(L"An earlier GPU change left its record behind: Game Optimizer stopped while it "
-                                        L"was writing, or could not delete the record when it finished.")
-                         : std::to_wstring(records.size()) +
-                               L" earlier GPU changes left their records behind: Game Optimizer stopped while it was "
-                               L"writing, or could not delete a record when a change finished.";
+                         ? std::wstring(L(GpuEditNoticeOne))
+                         : F(GpuEditNoticeManyFmt, std::to_wstring(records.size()));
     const size_t shown = records.size() < 3 ? records.size() : 3;
     for (size_t i = 0; i < shown; ++i) {
         const UnfinishedRecord& r = records[records.size() - 1 - i];   // newest first
@@ -382,25 +376,21 @@ inline std::wstring FormatUnfinishedNotice(const std::vector<UnfinishedRecord>& 
         if (stem.size() > ext.size() && stem.compare(stem.size() - ext.size(), ext.size(), ext) == 0)
             stem.erase(stem.size() - ext.size());
         if (r.regExists && r.regValid) {
-            s += nl + nl + L"Its restore file lists what it changed - open it to put those values back:" + nl + L"    " +
+            s += nl + nl + L(GpuEditNoticeRestoreLists) + nl + L"    " +
                  stem + L".reg" + nl +
-                 L"An application it changed in the moment before it stopped may be missing from that file; that "
-                 L"application's previous value is in:" + nl + L"    " + r.pendingPath;
+                 L(GpuEditNoticeMissingFromFile) + nl + L"    " + r.pendingPath;
         } else if (r.regExists) {
-            s += nl + nl + L"It left a restore file that could not be checked as complete, so do not open it:" + nl +
+            s += nl + nl + L(GpuEditNoticeUncheckedRestore) + nl +
                  L"    " + stem + L".reg" + nl +
-                 L"The previous value of every application it planned to change is in:" + nl + L"    " + r.pendingPath;
+                 L(GpuEditNoticePreviousValueEvery) + nl + L"    " + r.pendingPath;
         } else {
-            s += nl + nl + L"It wrote no restore file, so it most likely changed nothing. If it changed an application "
-                           L"in the moment before it stopped, that application's previous value is in:" + nl + L"    " +
+            s += nl + nl + L(GpuEditNoticeNoRestore) + nl + L"    " +
                  r.pendingPath;
         }
     }
     if (records.size() > shown)
-        s += nl + nl + L"and " + std::to_wstring(records.size() - shown) + L" more in the same folder.";
-    s += nl + nl + L"A .pending file is not a restore file and cannot be imported: it also lists applications that "
-                   L"were never changed - do not rename it or edit it into one. Do not open an older restore file from "
-                   L"the same folder to undo this. Delete each .pending file once you no longer need it.";
+        s += nl + nl + F(GpuEditNoticeMoreFmt, std::to_wstring(records.size() - shown));
+    s += nl + nl + L(GpuEditNoticePendingExplained);
     return s;
 }
 
@@ -412,21 +402,18 @@ inline std::wstring FormatRestoreLines(bool regStarted, const std::wstring& regP
                                        bool anyUnrecorded, const std::wstring& unrecordedLines, bool finished) {
     std::wstring s;
     if (regStarted) {
-        s += L"\r\n\r\nThe previous values of the applications that changed were saved to:\r\n    " + regPath +
-             L"\r\nOpening that file puts those values back as they were before this change.";
+        s += F(GpuEditRestoreSavedFmt, regPath);
     }
     if (anyUnrecorded) {
-        s += (regStarted ? std::wstring(L"\r\n\r\nMissing from that file, so nothing more was changed after it:")
-                         : std::wstring(L"\r\n\r\nNo restore file could be written, so nothing more was changed "
-                                        L"after this:")) +
+        s += (regStarted ? std::wstring(L(GpuEditRestoreMissingFmt))
+                         : std::wstring(L(GpuEditRestoreNoFileFmt))) +
              unrecordedLines;
     }
     if (!finished) {
-        s += L"\r\n\r\nThe record of every planned value was kept at:\r\n    " + pendingPath +
+        s += F(GpuEditRestoreKeptAtFmt, pendingPath) +
              (anyUnrecorded
-                  ? std::wstring(L"\r\nIt cannot be opened as a restore file; the previous value of each application "
-                                 L"named just above is in it.")
-                  : std::wstring(L"\r\nIt cannot be opened as a restore file. Delete it once you no longer need it."));
+                  ? std::wstring(L(GpuEditRestoreCannotOpenPrev))
+                  : std::wstring(L(GpuEditRestoreCannotOpenDelete)));
     }
     return s;
 }
@@ -466,23 +453,16 @@ struct AssignConfirm {
 
 inline std::wstring FormatAssignConfirm(const AssignConfirm& c) {
     const std::wstring gap = L"\r\n\r\n";
-    std::wstring s = L"Assign " + std::to_wstring(c.count) + L" application" + (c.count == 1 ? L"" : L"s") + L" to "
-                   + c.targetName + L"?" + gap +
-                     L"This writes Windows' own per-application GPU preference for each one that does not "
-                     L"already have it, and keeps "
-                     L"the previous value of each one it changes in a restore file. It takes effect the "
-                     L"next time each application starts. Remove assignment later returns an application "
-                     L"to Windows' default GPU choice.";
+    std::wstring s = F(c.count == 1 ? GpuEditAssignConfirmOneFmt : GpuEditAssignConfirmManyFmt,
+                       std::to_wstring(c.count), c.targetName) + gap +
+                     L(GpuEditAssignExplain);
     if (c.mainGpu)
-        s += gap + c.targetName + L" is the main GPU, where your games run: these applications will share it with them.";
+        s += gap + F(GpuEditAssignMainGpuFmt, c.targetName);
     if (c.integrated)
-        s += gap + c.targetName +
-             L" is an integrated GPU. Some applications can overload it - for example a browser showing a 3D model - "
-             L"and run slowly.";
+        s += gap + F(GpuEditAssignIntegratedFmt, c.targetName);
     if (c.replacing > 0)
-        s += gap + std::to_wstring(c.replacing) + (c.replacing == 1
-                                                       ? L" of them already has another GPU setting; it is replaced."
-                                                       : L" of them already have another GPU setting; those are replaced.");
+        s += gap + F(c.replacing == 1 ? GpuEditAssignReplacingOneFmt : GpuEditAssignReplacingManyFmt,
+                     std::to_wstring(c.replacing));
     if (!c.cudaLine.empty()) s += gap + c.cudaLine;
     return s;
 }
@@ -503,11 +483,9 @@ struct RemoveConfirm {
 
 inline std::wstring FormatRemoveConfirm(const RemoveConfirm& c) {
     const std::wstring gap = L"\r\n\r\n";
-    std::wstring s = L"Remove the GPU assignment from " + std::to_wstring(c.count) + L" application" +
-                     (c.count == 1 ? L"" : L"s") + L"?" + gap +
-                     L"Each returns to Windows' default GPU choice the next time it starts, and the "
-                     L"previous value of each one it changes is kept in a restore file. "
-                     L"Ticked applications with no assignment are left alone.";
+    std::wstring s = F(c.count == 1 ? GpuEditRemoveConfirmOneFmt : GpuEditRemoveConfirmManyFmt,
+                       std::to_wstring(c.count)) + gap +
+                     L(GpuEditRemoveExplain);
     if (!c.cudaLine.empty()) s += gap + c.cudaLine;
     return s;
 }

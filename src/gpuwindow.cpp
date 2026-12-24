@@ -201,9 +201,9 @@ bool PanelMessageBox(GpuState* st, HWND panel, const wchar_t* text, UINT type, i
 }
 
 std::wstring NameForKey(const std::vector<GpuAdapter>& adapters, const std::wstring& key) {
-    if (key == WindowsPowerSavingKey()) return L"Windows: power saving";
-    if (key == WindowsHighPerformanceKey()) return L"Windows: high performance";
-    if (key == UnreadableChoiceKey()) return L"could not be read";
+    if (key == WindowsPowerSavingKey()) return L(GpuNameWindowsPowerSaving);
+    if (key == WindowsHighPerformanceKey()) return L(GpuNameWindowsHighPerformance);
+    if (key == UnreadableChoiceKey()) return L(GpuNameUnreadable);
     for (size_t i = 0; i < adapters.size(); ++i) {
         if (adapters[i].adapterKey == key) return adapters[i].name;
     }
@@ -322,8 +322,8 @@ void MarkOrphans(GpuState* st, const std::vector<std::pair<std::wstring, std::ws
             // Carried on the pure row, so SelectForBackground can leave a lost MAIN-GPU pin where the user put it.
             row.r.lostKey = orphans[o].lostKey;
             const std::wstring name = NameForKey(st->adapters, orphans[o].lostKey);
-            row.note = L"lost its GPU when it updated"
-                     + (name.empty() ? std::wstring() : L" - was on " + name);
+            row.note = L(GpuRowNoteLost)
+                     + (name.empty() ? std::wstring() : L(GpuRowNoteWasOnPrefix) + name);
             break;
         }
     }
@@ -458,21 +458,18 @@ void RefreshLines(GpuState* st) {
         // plan.why VERBATIM when nothing can be decided - it is already a sentence for every
         // outcome, and rewording it here would be a second place for the wording to drift.
         plan = st->plan.why.empty() ? L(GpuPlanNoInfo)
-                                    : L"Nothing can be moved: " + st->plan.why + L".";
+                                    : F(GpuPlanNothingCanMove, st->plan.why);
     } else {
-        plan = L"Games stay on " + NameForKey(st->adapters, st->plan.gameKey) + L".";
+        plan = F(GpuPlanGamesStayOn, NameForKey(st->adapters, st->plan.gameKey));
     }
     // One space between sentences everywhere on this tab (W2-G, 2026-12-06).
     if (!st->prefsComplete) {
-        plan += L" Windows' GPU preferences could not all be read, so some assignments may not be shown.";
+        plan += L" " + std::wstring(L(GpuPrefsIncomplete));
     }
     if (st->unreadable > 0) {
-        plan += L" " + std::to_wstring(st->unreadable)
-              + (st->unreadable == 1
-                     ? std::wstring(L" running program could not be opened to read its path, so it is not listed "
-                                    L"and cannot be assigned.")
-                     : std::wstring(L" running programs could not be opened to read their paths, so they are not "
-                                    L"listed and cannot be assigned."));
+        plan += L" " + (st->unreadable == 1
+                            ? std::wstring(L(GpuUnreadableOne))
+                            : F(GpuUnreadableMany, std::to_wstring(st->unreadable)));
     }
     SetWindowTextW(st->hPlan, plan.c_str());
 
@@ -500,7 +497,7 @@ void RefreshLines(GpuState* st) {
         status = FormatGpuIsolateStatusLine(MovableCount(st), st->adapters.size(), orphans);
         if (status.empty()) status = FormatNothingToMoveLine(MainGpuPinCount(st), MainGpuPinCount(st, true));
     }
-    status += (status.empty() ? L"" : L" ") + std::wstring(L"Double-click a row, or press Space, to tick or untick it.");
+    status += (status.empty() ? L"" : L" ") + std::wstring(L(GpuDoubleClickHint));
     SetWindowTextW(st->hStatus, status.c_str());
 
     // A LINE THAT NOW NEEDS MORE OR FEWER ROWS MOVES THE LIST. The text changes on every tick and target change, after
@@ -621,7 +618,7 @@ struct RunGuard {
 // review, round 5). It is a read-only edit box, so the path can be selected and copied too.
 void UpdatePath(GpuState* st) {
     if (!st->hPath) return;
-    std::wstring text = L"Select a row to see the full path of its program.";
+    std::wstring text = L(GpuPathPlaceholder);
     if (!st->broken && st->hList) {
         const LRESULT sel = SendMessageW(st->hList, LB_GETCURSEL, 0, 0);
         const LRESULT tie = sel == LB_ERR ? LB_ERR
@@ -687,7 +684,7 @@ void FillTargets(GpuState* st) {
         // THE MAIN GPU IS NAMED AS SUCH, AND THE MARKER LEADS. Its DXGI name alone reads like any other card, and a
         // trailing marker is what DrawComboBox's ellipsis would cut first. Every other label is the card's name only:
         // no "integrated" marker (founder decision, v0.5.6 - that warning lives in Apply's question alone).
-        if (IsMainGpuKey(st->plan, st->candidates[i])) labels[i] = L"Main GPU: " + labels[i];
+        if (IsMainGpuKey(st->plan, st->candidates[i])) labels[i] = L(GpuMainGpuPrefix) + labels[i];
     }
     // THE ITEM CARRIES ITS CANDIDATE INDEX. A failed insert would otherwise shift every later item by one, and
     // the GPU on screen would stop being the GPU Apply writes.
@@ -896,8 +893,7 @@ void PrepareEdits(GpuState* st, bool removing, std::vector<EditPlan>& ready, std
         if (!r.listed || !r.r.selected || r.r.exePath.empty()) continue;
         if (!removing && r.autoSelected && !automatic[i].selected) {
             Untick(r);
-            Refuse(refused, r, L"its automatic selection is no longer safe after reading Windows' GPU settings again; "
-                              L"review the row and tick it by hand to change it");
+            Refuse(refused, r, L(GpuRefuseAutoUnsafe));
             ++changedSinceListed;
             continue;
         }
@@ -976,9 +972,7 @@ bool DropTarget(GpuState* st, HWND hwnd) {
     st->targetKey.clear();
     for (size_t i = 0; i < st->rows.size(); ++i) Untick(st->rows[i]);
     Redraw(st);
-    return PanelMessageBox(st, hwnd,
-                L"Nothing was changed.\r\n\r\nThe GPU shown beside \"Assign ticked apps to\" could not be "
-                L"confirmed. Choose the GPU again, then tick the applications again.",
+    return PanelMessageBox(st, hwnd, L(GpuMsgTargetLost),
                 MB_OK | MB_ICONWARNING);
 }
 
@@ -999,7 +993,7 @@ std::wstring ListedLines(const std::vector<std::wstring>& lines) {
     const size_t shown = lines.size() < 12 ? lines.size() : 12;
     for (size_t i = 0; i < shown; ++i) s += L"\r\n    " + lines[i];
     if (lines.size() > shown)
-        s += L"\r\n    and " + std::to_wstring(lines.size() - shown) + L" more - every one is in GameOptimizer.log";
+        s += F(GpuListedMoreFmt, std::to_wstring(lines.size() - shown));
     return s;
 }
 
@@ -1221,14 +1215,13 @@ GpuRowGate CudaAfterRow(CudaRun& run, const Row& r, std::wstring& reason) {
         if (run.whole != CudaRefusal::None) {
             // R5-6: the unreadable-note reason names the folder and the legacy file pattern, so a user who
             // is told nothing can be removed is told where to look.
-            reason = L"its GPU assignment was left in place: " + CudaWholeRunReason(run.whole, GetConfigDir());
+            reason = L(GpuCudaLeftInPlacePrefix) + CudaWholeRunReason(run.whole, GetConfigDir());
             return GpuRowGate::SkipRow;
         }
         if (!run.on) return GpuRowGate::Go;
         if (run.stopped) {
-            reason = L"not tried: NVIDIA's settings could not be finished for an application before it";
-            Refuse(run.refused, r, L"not tried: NVIDIA's settings could not be finished for an application "
-                                   L"before it");
+            reason = L(GpuCudaNotFinished);
+            Refuse(run.refused, r, L(GpuCudaNotFinished));
             return GpuRowGate::SkipRow;
         }
         const CudaRecordRow* line = CudaLineFor(run.record, r.r.exePath);
@@ -1282,26 +1275,22 @@ GpuRowGate CudaAfterRow(CudaRun& run, const Row& r, std::wstring& reason) {
                 kept.lastWrote = CudaNothingWritten();
                 kept.when.clear();   // stamped afresh: this is when the setting came out
                 if (!SaveCudaRecordRow(run.record, kept))
-                    Refuse(run.unrecorded, r,
-                           L"its CUDA setting was taken out, but the record of it could not be updated");
+                    Refuse(run.unrecorded, r, L(GpuCudaTakenOutRecordFailed));
                 return GpuRowGate::Go;
             }
             // 🔴 THE LINE IS SPENT, AND ONLY NOW (E3). Leaving it is what lets a later Remove act on an
             // entry that is already gone.
             if (!ForgetCudaRecordRow(run.record, rec.appEntry))
-                Refuse(run.unrecorded, r,
-                       L"its CUDA setting was put back, but the record of it could not be updated");
+                Refuse(run.unrecorded, r, L(GpuCudaPutBackRecordFailed));
             return GpuRowGate::Go;
         }
         Refuse(run.refused, r, CudaRowRefusalText(res));
-        reason = L"its GPU assignment was left in place because which GPU CUDA uses could not be put back "
-                 L"for it";
+        reason = L(GpuCudaLeftBecauseNotPutBack);
         return GpuRowGate::SkipRow;
     }
     if (!run.on) return GpuRowGate::Go;
     if (run.stopped) {
-        Refuse(run.refused, r, L"not tried: NVIDIA's settings could not be finished for an application "
-                               L"before it");
+        Refuse(run.refused, r, L(GpuCudaNotFinished));
         return GpuRowGate::Go;
     }
     // 🔴 THE LINE GOES DOWN BEFORE THE SAVE. WriteCudaForRow calls this after the driver takes the value
@@ -1320,9 +1309,7 @@ GpuRowGate CudaAfterRow(CudaRun& run, const Row& r, std::wstring& reason) {
     // a future path that sets sessionDirty without unresolved cannot commit a leftover behind us.
     if (res.sessionDirty) run.stopped = true;
     if (res.recorded && res.undone && !SetCudaRecordRows(run.record, before))
-        Refuse(run.unrecorded, r,
-               L"its CUDA setting was not changed, but the record still names it; Remove assignment will "
-               L"report that as a change somebody else made");
+        Refuse(run.unrecorded, r, L(GpuCudaNotChangedRecordStillNames));
     switch (res.outcome) {
         case CudaOutcome::Written:
             ++run.changed;
@@ -1496,7 +1483,7 @@ EditTally RunEdits(GpuState* st, const std::vector<EditPlan>& ready, bool removi
             r.r.lostKey.clear();
         }
         if (changed && !res.recorded)
-            Refuse(t.unrecorded, r, L"changed, but its previous value could not be added to the restore file");
+            Refuse(t.unrecorded, r, L(GpuChangedUnrecorded));
     }
     // Successful, refused, and unconfirmed writes all changed what we know. Refresh the
     // sibling-version evidence and invalidate earlier automatic ticks before the next action.
@@ -1524,9 +1511,8 @@ std::wstring NotStartedMessage(GpuState* st, const std::vector<EditPlan>& ready,
                                const wchar_t* refusedHeading) {
     std::vector<std::wstring> notTried;
     for (size_t k = 0; k < ready.size(); ++k)
-        Refuse(notTried, st->rows[ready[k].row], L"not tried: the restore file could not be started");
-    std::wstring msg = L"Nothing was changed.\r\n\r\nThe restore file could not be started in " + GetConfigDir() +
-                       L", and nothing is written without one.\r\n\r\nNot tried:" + ListedLines(notTried);
+        Refuse(notTried, st->rows[ready[k].row], L(GpuRefuseRestoreNotStarted));
+    std::wstring msg = F(GpuMsgRestoreNotStartedFmt, GetConfigDir()) + ListedLines(notTried);
     if (!refused.empty()) msg += L"\r\n\r\n" + std::wstring(refusedHeading) + ListedLines(refused);
     return msg;
 }
@@ -1536,10 +1522,8 @@ std::wstring NotStartedMessage(GpuState* st, const std::vector<EditPlan>& ready,
 std::wstring ChangedSinceListedLine(size_t changedSinceListed) {
     if (changedSinceListed == 0) return std::wstring();
     return changedSinceListed == 1
-               ? std::wstring(L"\r\n\r\nThe application whose GPU setting or automatic-selection eligibility changed is unticked, "
-                              L"and the list is read again when this message closes. Tick it again to change it.")
-               : std::wstring(L"\r\n\r\nThe applications whose GPU setting or automatic-selection eligibility changed are unticked, "
-                              L"and the list is read again when this message closes. Tick one again to change it.");
+               ? std::wstring(L(GpuChangedListedOne))
+               : std::wstring(L(GpuChangedListedMany));
 }
 
 // 🔴 A ROW LEFT ALONE FOR A CHANGED GPU CHOICE, IN EITHER PASS, HAS THE TAB READ AGAIN, ONCE ITS RESULT HAS BEEN READ (Council
@@ -1627,7 +1611,7 @@ void DoApply(GpuState* st, HWND hwnd) {
     if (!ready.empty() && !BeginGpuRestore(GetConfigDir(), PlannedOf(ready), journal)) {
         Redraw(st);
         const std::wstring notStarted =
-            NotStartedMessage(st, ready, notWritten, L"Not written:") + ChangedSinceListedLine(changedSinceListed);
+            NotStartedMessage(st, ready, notWritten, L(GpuHeadingNotWritten)) + ChangedSinceListedLine(changedSinceListed);
         if (!PanelMessageBox(st, hwnd, notStarted.c_str(), MB_OK | MB_ICONWARNING)) {
             run.st = nullptr;
             return;
@@ -1647,19 +1631,19 @@ void DoApply(GpuState* st, HWND hwnd) {
     // 🔴 IT REPORTS WHAT LANDED AND WHAT DID NOT, ALWAYS - by name, with the reason. A bulk registry
     // write that half failed must not look like one that succeeded.
     notWritten.insert(notWritten.end(), t.refused.begin(), t.refused.end());
-    std::wstring msg = std::to_wstring(t.done) + L" of " + std::to_wstring(pending)
-                     + L" assigned to " + target + L".";
+    std::wstring msg = Fmt(GpuMsgAssignedFmt,
+                           { std::to_wstring(t.done), std::to_wstring(pending), target });
     // 🔴 R6-4: IT SAYS WHICH SETTING IT MEANS. "Already set, nothing written" is about WINDOWS' own
     // per-application GPU preference and nothing else - and since R5-3 those very rows DO get their CUDA
     // entry written. On a machine upgrading from v0.5.6 or v0.5.7 every ticked application is already
     // pinned, so this heading covers the whole list while the CUDA half below it reports real changes; the
     // unqualified wording read as "nothing happened for any of these".
     if (!t.already.empty())
-        msg += L"\r\n\r\nWindows' own GPU preference was already set, nothing written:" + ListedLines(t.already);
-    if (!notWritten.empty()) msg += L"\r\n\r\nNot written:" + ListedLines(notWritten);
+        msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingAlreadySet)) + ListedLines(t.already);
+    if (!notWritten.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingNotWritten)) + ListedLines(notWritten);
     msg += ChangedSinceListedLine(changedSinceListed);
-    if (!t.uncertain.empty()) msg += L"\r\n\r\nWritten, but not confirmed:" + ListedLines(t.uncertain);
-    if (!t.notTried.empty()) msg += L"\r\n\r\nNot tried:" + ListedLines(t.notTried);
+    if (!t.uncertain.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingWrittenUnconfirmed)) + ListedLines(t.uncertain);
+    if (!t.notTried.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingNotTried)) + ListedLines(t.notTried);
     msg += RestoreLines(journal, t, finished);
     const CudaResultText cudaText = CudaTextOf(cuda, target);
     msg += FormatCudaApplyLines(cudaText);
@@ -1674,13 +1658,11 @@ void DoApply(GpuState* st, HWND hwnd) {
         // AN INSTRUCTION, NEVER A CLAIM THAT IT HAS TAKEN EFFECT. Windows reads this preference when
         // an application creates its graphics device, at start-up, so a running application keeps
         // the GPU it already has. Byte-identical to v0.5.7's, which end-to-end scripts match on.
-        msg += L"\r\n\r\nRestart those applications for the change to take effect. A running "
-               L"application keeps the GPU it started on.";
+        msg += L(GpuRestartApps);
         // 🔴 AND THE SECOND HALF ONLY WHEN IT IS TRUE. A row on the AMD integrated GPU, or a run with the
         // check box off, must not see the word CUDA anywhere (founder decision 18).
         if (cudaText.changed > 0)
-            msg += L" The same is true of which GPU CUDA uses: NVIDIA reads that when an application "
-                   L"starts as well.";
+            msg += L(GpuRestartCuda);
     }
     const bool clean = notWritten.empty() && t.uncertain.empty() && t.notTried.empty() && finished && CudaClean(cuda);
     if (!PanelMessageBox(st, hwnd, msg.c_str(), MB_OK | (clean ? MB_ICONINFORMATION : MB_ICONWARNING))) {
@@ -1729,7 +1711,7 @@ void DoRemove(GpuState* st, HWND hwnd) {
     if (!ready.empty() && !BeginGpuRestore(GetConfigDir(), PlannedOf(ready), journal)) {
         Redraw(st);
         const std::wstring notStarted =
-            NotStartedMessage(st, ready, notRemoved, L"Not removed:") + ChangedSinceListedLine(changedSinceListed);
+            NotStartedMessage(st, ready, notRemoved, L(GpuHeadingNotRemoved)) + ChangedSinceListedLine(changedSinceListed);
         if (!PanelMessageBox(st, hwnd, notStarted.c_str(), MB_OK | MB_ICONWARNING)) {
             run.st = nullptr;
             return;
@@ -1744,18 +1726,17 @@ void DoRemove(GpuState* st, HWND hwnd) {
     Redraw(st);
 
     notRemoved.insert(notRemoved.end(), t.refused.begin(), t.refused.end());
-    std::wstring msg = std::to_wstring(t.done) + L" of " + std::to_wstring(removable) + L" assignment"
-                     + (removable == 1 ? L"" : L"s") + L" removed.";
-    if (!t.already.empty()) msg += L"\r\n\r\nNothing to remove, nothing written:" + ListedLines(t.already);
-    if (!notRemoved.empty()) msg += L"\r\n\r\nNot removed:" + ListedLines(notRemoved);
+    std::wstring msg = F(removable == 1 ? GpuMsgRemovedOne : GpuMsgRemovedMany,
+                         std::to_wstring(t.done), std::to_wstring(removable));
+    if (!t.already.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingNothingToRemove)) + ListedLines(t.already);
+    if (!notRemoved.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingNotRemoved)) + ListedLines(notRemoved);
     msg += ChangedSinceListedLine(changedSinceListed);
-    if (!t.uncertain.empty()) msg += L"\r\n\r\nChanged, but not confirmed:" + ListedLines(t.uncertain);
-    if (!t.notTried.empty()) msg += L"\r\n\r\nNot tried:" + ListedLines(t.notTried);
+    if (!t.uncertain.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingChangedUnconfirmed)) + ListedLines(t.uncertain);
+    if (!t.notTried.empty()) msg += L"\r\n\r\n" + std::wstring(L(GpuHeadingNotTried)) + ListedLines(t.notTried);
     msg += RestoreLines(journal, t, finished);
     msg += FormatCudaRemoveLines(CudaTextOf(cuda, std::wstring()));
     if (t.done > 0) {
-        msg += L"\r\n\r\nThose applications return to Windows' default GPU choice the next time "
-               L"they start.";
+        msg += L(GpuRemoveReturnDefault);
     }
     const bool clean = notRemoved.empty() && t.uncertain.empty() && t.notTried.empty() && finished && CudaClean(cuda);
     if (!PanelMessageBox(st, hwnd, msg.c_str(), MB_OK | (clean ? MB_ICONINFORMATION : MB_ICONWARNING))) {
@@ -1807,8 +1788,8 @@ void DrawRow(GpuState* st, const DRAWITEMSTRUCT* di) {
     const std::wstring gpu = (r.orphaned && !r.note.empty()) ? r.note : FormatRowGpu(
         r.r, [st](const std::wstring& k) {
             const std::wstring n = NameForKey(st->adapters, k);
-            if (n.empty()) return std::wstring(L"another GPU");
-            return IsMainGpuKey(st->plan, k) ? n + L" (main GPU)" : n;
+            if (n.empty()) return std::wstring(L(GpuAnotherGpu));
+            return IsMainGpuKey(st->plan, k) ? n + L(GpuMainGpuSuffix) : n;
         });
     const SIZE gs = theme::MeasureText(di->hDC, gpu, theme::Font::UiSmall, dpi);
     RECT gr = t;
@@ -1824,8 +1805,8 @@ void DrawRow(GpuState* st, const DRAWITEMSTRUCT* di) {
     std::wstring label = r.r.exeName;
     if (!r.where.empty()) label += L"  (" + r.where + L")";
     // The lost-assignment note is not repeated here: the GPU column above carries it.
-    if (r.r.isProfileGame)  label += L"   (a game in your profiles)";
-    else if (r.system)      label += L"   (Windows or excluded - not moved automatically)";
+    if (r.r.isProfileGame)  label += L(GpuTagProfileGame);
+    else if (r.system)      label += L(GpuTagSystem);
     COLORREF nameCol = pal.textPrimary;
     if (r.system || r.r.isProfileGame) nameCol = pal.textSecondary;
     if (t.right > t.left) {
@@ -2000,7 +1981,7 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->cardBrush = CreateSolidBrush(theme::P().cardBg);
 
             st->hPlan = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
-            st->hTargetLbl = Mk(hwnd, L"STATIC", L"Assign ticked apps to:", SS_LEFT, -1);
+            st->hTargetLbl = Mk(hwnd, L"STATIC", L(GpuAssignLabel), SS_LEFT, -1);
             st->hTarget = Mk(hwnd, L"COMBOBOX", L"",
                              CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                  WS_VSCROLL | WS_TABSTOP,
@@ -2030,8 +2011,8 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // "Assign" and "Back", NOT "Apply" and "Cancel" (W2-G, 2026-12-06): Settings' own OK / Cancel / Apply footer sits
             // directly below this card, and two Apply / Cancel pairs in opposite order read as one window's buttons
             // twice. Same ids and the same actions: Assign is DoApply, Back unticks and hands the tab back.
-            st->hApply = Mk(hwnd, L"BUTTON", L"Assign", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_APPLY);
-            st->hClose = Mk(hwnd, L"BUTTON", L"Back", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_CLOSE);
+            st->hApply = Mk(hwnd, L"BUTTON", L(GpuBtnAssign), BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_APPLY);
+            st->hClose = Mk(hwnd, L"BUTTON", L(GpuBtnBack), BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_CLOSE);
 
             // 🔴 A CONTROL THAT WAS NOT CREATED IS NOT AN EMPTY CONTROL. SendMessage to a null handle
             // answers 0, which reads as success - so a list box that never existed would have marked
@@ -2325,7 +2306,7 @@ void LoadGpuData(GpuState* st, const Config& cfg, const ProcessSnapshot& snap) {
     if (!adaptersRead) st->adapters.clear();
     st->plan = PlanGpuIsolation(st->adapters);
     // THE REAL REASON, NOT "FEWER THAN 2 GPUS" (adversarial review, round 4).
-    if (!adaptersRead) st->plan.why = err.empty() ? std::wstring(L"the graphics adapters could not be read") : err;
+    if (!adaptersRead) st->plan.why = err.empty() ? std::wstring(L(GpuErrAdaptersUnreadable)) : err;
 
     bool prefsComplete = true;
     // Whether the read the ticks above were kept or made on was complete - taken before this read replaces it (KeptTicks).

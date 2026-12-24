@@ -501,7 +501,7 @@ bool ParseConfig(const std::wstring& text, Config& out, std::wstring* error) {
                     ParseBoolW(value, out.showVCacheWarning);
                 } else if (IEquals(key, std::wstring(L"language"))) {
                     int v = out.language;
-                    if (ParseIntW(value, v)) out.language = v;
+                    if (ParseIntW(value, v)) out.language = (v == 0 || v == 1) ? v : -1;
                 } else {
                     known = false;
                 }

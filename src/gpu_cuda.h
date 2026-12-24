@@ -52,6 +52,7 @@
 #include <vector>
 
 #include "gpu_pref.h"
+#include "lang.h"
 #include "util.h"
 
 namespace cd {
@@ -233,74 +234,65 @@ enum class CudaRefusal {
 inline std::wstring CudaRefusalReason(CudaRefusal r) {
     switch (r) {
         case CudaRefusal::NoNvidiaDriver:
-            return L"this computer has no NVIDIA driver to ask";
+            return L(CudaNoNvidiaDriver);
         case CudaRefusal::NoNvidiaGpuForKey:
-            return L"NVIDIA's driver does not list that card";
+            return L(CudaNoNvidiaGpuForKey);
         case CudaRefusal::AmbiguousIdenticalCards:
-            return L"two NVIDIA cards report the same id, so they cannot be told apart";
+            return L(CudaAmbiguousIdenticalCards);
         case CudaRefusal::NoIdForGpu:
-            return L"NVIDIA's driver gave no name for the other card";
+            return L(CudaNoIdForGpu);
         case CudaRefusal::SeveralIdsForGpu:
-            return L"NVIDIA's driver gave more than one name for the other card";
+            return L(CudaSeveralIdsForGpu);
         case CudaRefusal::SeveralToExclude:
-            return L"there are more than two NVIDIA cards, which this cannot set yet";
+            return L(CudaSeveralToExclude);
         case CudaRefusal::SessionRefused:
-            return L"NVIDIA's own settings could not be opened";
+            return L(CudaSessionRefused);
         case CudaRefusal::NameAlreadyInUse:
             // 🔴 R5-7: THE FALLBACK, FOR WHEN THE ENTRY COULD NOT BE NAMED. The named form is built by
             // FormatCudaNameInUseLine, which this sentence is the honest "I looked and could not" half of.
-            return L"NVIDIA already keeps a settings entry for a program with that file name and that entry "
-                   L"could not be named, so set which GPU CUDA uses for it in NVIDIA Control Panel";
+            return L(CudaNameAlreadyInUse);
         case CudaRefusal::ProfileNameTaken:
-            return L"an NVIDIA settings entry already carries the name Game Optimizer gives its own, and "
-                   L"Game Optimizer has no record of making it";
+            return L(CudaProfileNameTaken);
         case CudaRefusal::ProfileNotCreated:
-            return L"an NVIDIA settings entry for it could not be made";
+            return L(CudaProfileNotCreated);
         case CudaRefusal::NoWayToUndo:
-            return L"this NVIDIA driver offers no way to take a settings entry away again, so Game Optimizer "
-                   L"made none for it";
+            return L(CudaNoWayToUndo);
         case CudaRefusal::NoWayToListSettings:
-            return L"this NVIDIA driver offers no way to list which settings an entry holds, so Game Optimizer "
-                   L"could never safely take one away again and made none for it";
+            return L(CudaNoWayToListSettings);
         case CudaRefusal::SettingNotWritten:
-            return L"NVIDIA refused the change";
+            return L(CudaSettingNotWritten);
         case CudaRefusal::SettingNotRemoved:
-            return L"the NVIDIA settings entry for it holds other settings too, and NVIDIA refused to take "
-                   L"Game Optimizer's own CUDA setting out of it";
+            return L(CudaSettingNotRemoved);
         case CudaRefusal::SettingsUnknown:
-            return L"NVIDIA's driver would not list which settings its entry for it holds, so Game Optimizer "
-                   L"could not tell whether taking that entry away would take somebody else's settings too";
+            return L(CudaSettingsUnknown);
         case CudaRefusal::SettingNotOurs:
-            return L"NVIDIA's settings entry for it does not hold Game Optimizer's own CUDA setting of its "
-                   L"own - the value read back comes from NVIDIA's general settings - so the entry was left "
-                   L"exactly as it is";
+            return L(CudaSettingNotOurs);
         case CudaRefusal::NotSaved:
-            return L"NVIDIA's own settings could not be saved";
+            return L(CudaNotSaved);
         case CudaRefusal::CouldNotRead:
-            return L"NVIDIA's driver would not say which GPU CUDA uses for it now";
+            return L(CudaCouldNotRead);
         case CudaRefusal::CouldNotLookUp:
-            return L"NVIDIA's driver would not say whether it already has settings of its own for it";
+            return L(CudaCouldNotLookUp);
         case CudaRefusal::MembershipUnknown:
             // 🔴 R5-7 again: the un-named half. FormatCudaMembershipUnknownLine names the entry when the
             // lookup that refused could say which one it was.
-            return L"NVIDIA's driver would not list every program that shares its settings";
+            return L(CudaMembershipUnknown);
         case CudaRefusal::RecordUnreadable:
-            return L"the note of what Game Optimizer changed could not be read";
+            return L(CudaRecordUnreadable);
         case CudaRefusal::RecordUnusable:
-            return L"the note of what Game Optimizer changed is damaged";
+            return L(CudaRecordUnusable);
         case CudaRefusal::RecordedProfileChanged:
-            return L"NVIDIA now keeps its settings under a different entry than the note names";
+            return L(CudaRecordedProfileChanged);
         case CudaRefusal::ChangedSinceWritten:
-            return L"something else has changed which GPU CUDA uses for it since, so it was left alone";
+            return L(CudaChangedSinceWritten);
         case CudaRefusal::ProfileNotRemoved:
-            return L"the NVIDIA settings entry Game Optimizer made for it could not be taken away again";
+            return L(CudaProfileNotRemoved);
         case CudaRefusal::NotRecorded:
-            return L"the note Game Optimizer keeps for it could not be written, so which GPU CUDA uses was "
-                   L"left as it was";
+            return L(CudaNotRecorded);
         case CudaRefusal::NotConfirmed:
-            return L"NVIDIA saved the change, and it did not read back";
+            return L(CudaNotConfirmed);
         case CudaRefusal::NotUndone:
-            return L"which GPU CUDA uses was changed for it, and the change could not be taken back out";
+            return L(CudaNotUndone);
         default:
             return std::wstring();
     }
@@ -1754,11 +1746,11 @@ inline CudaRowResult RestoreCudaForRow(const std::wstring& exePath, const CudaRe
 // every entry that is not ours: a predefined NVIDIA one, a user's own, one with a second member, and an
 // entry left behind under our own name that no note of ours claims.
 inline std::wstring FormatCudaNvidiaManagesLine(const std::wstring& profileName, size_t otherApps) {
-    std::wstring s = L"NVIDIA keeps which GPU CUDA uses for it in its own settings entry \"" + profileName + L"\"";
-    if (otherApps == 0) s += L", which Game Optimizer has no record of making";
-    else if (otherApps == 1) s += L", which covers 1 other program as well";
-    else s += L", which covers " + std::to_wstring(otherApps) + L" other programs as well";
-    return s + L", so Game Optimizer left it alone; set that entry in NVIDIA Control Panel";
+    std::wstring s = F(CudaManagesBaseFmt, profileName);
+    if (otherApps == 0) s += L(CudaManagesNoRecord);
+    else if (otherApps == 1) s += L(CudaManagesOneOther);
+    else s += F(CudaManagesManyOtherFmt, std::to_wstring(otherApps));
+    return s + L(CudaManagesSuffix);
 }
 
 // 🔴 R5-7: -167's OWN SENTENCE, AND IT NAMES THE ENTRY OR SAYS IT COULD NOT. A refusal that sends the user
@@ -1772,11 +1764,10 @@ inline std::wstring FormatCudaNvidiaManagesLine(const std::wstring& profileName,
 // and reads as a bug.
 inline std::wstring FormatCudaNameInUseLine(const std::wstring& profileName, size_t otherApps) {
     if (profileName.empty()) return CudaRefusalReason(CudaRefusal::NameAlreadyInUse);
-    std::wstring s = L"NVIDIA already keeps which GPU CUDA uses for a program with that file name in its own "
-                     L"settings entry \"" + profileName + L"\"";
-    if (otherApps == 1) s += L", which covers 1 other program as well";
-    else if (otherApps > 1) s += L", which covers " + std::to_wstring(otherApps) + L" other programs as well";
-    return s + L", so Game Optimizer left it alone; set that entry in NVIDIA Control Panel";
+    std::wstring s = F(CudaNameInUseBaseFmt, profileName);
+    if (otherApps == 1) s += L(CudaManagesOneOther);
+    else if (otherApps > 1) s += F(CudaManagesManyOtherFmt, std::to_wstring(otherApps));
+    return s + L(CudaManagesSuffix);
 }
 
 // 🔴 R5-7 again, for the other refusal that used to describe an anonymous failure. The entry is known
@@ -1784,8 +1775,7 @@ inline std::wstring FormatCudaNameInUseLine(const std::wstring& profileName, siz
 // path could not name what it was refusing.
 inline std::wstring FormatCudaMembershipUnknownLine(const std::wstring& profileName) {
     if (profileName.empty()) return CudaRefusalReason(CudaRefusal::MembershipUnknown);
-    return L"NVIDIA's driver would not list every program that shares its settings entry \"" + profileName +
-           L"\", so Game Optimizer left it alone; set that entry in NVIDIA Control Panel";
+    return F(CudaMembershipLineFmt, profileName);
 }
 
 // 🔴 R5-5: REMOVE FOUND AN ENTRY OF OUR OWN NAME THAT NO LINE OF OURS CLAIMS. It is said and NOTHING is
@@ -1793,9 +1783,7 @@ inline std::wstring FormatCudaMembershipUnknownLine(const std::wstring& profileN
 // entry is not deleted (deleting an entry no record claims is what E1 forbids). The user is the one who
 // decides what happens to it.
 inline std::wstring FormatCudaOrphanEntryLine(const std::wstring& profileName) {
-    return L"NVIDIA still keeps a settings entry named \"" + profileName +
-           L"\" for it, which Game Optimizer has no note of making, so Game Optimizer left it alone and the "
-           L"GPU assignment was removed anyway; set or remove that entry in NVIDIA Control Panel";
+    return F(CudaOrphanLineFmt, profileName);
 }
 
 // 🔴 R5-6: THE ONE WHOLE-RUN REASON THAT HAS TO NAME A PLACE ON DISK. "The note could not be read" tells a
@@ -1808,10 +1796,8 @@ inline std::wstring CudaWholeRunReason(CudaRefusal refusal, const std::wstring& 
     // 🔴 IT NAMES ONLY THE gpu-cuda-before-*.txt FILES AS THE ONES TO MOVE (pre-publish review of v0.5.9). The
     // record itself is the only note of what to undo, so moving it out would throw that away: the sentence
     // says to keep it, in so many words.
-    return base + L" - Game Optimizer keeps it as " + CudaRecordFileName() + L" in " + configDir +
-           L", and a file named gpu-cuda-before-*.txt in that folder counts as a note it cannot read; move any "
-           L"gpu-cuda-before-*.txt file out of that folder, keep " + CudaRecordFileName() +
-           L" where it is, and try again";
+    return base + Fmt(CudaRecordPlaceFmt,
+                      { CudaRecordFileName(), configDir, CudaRecordFileName() });
 }
 
 // The sentence one refused row gets in a result, after "<application> - ". Most refusals are a fixed
@@ -1831,10 +1817,7 @@ inline std::wstring CudaRowRefusalText(const CudaRowResult& r) {
 // ways. Which rows really changed is the result's job to say.
 inline std::wstring FormatCudaConfirmLine(bool planned, const std::wstring& targetName) {
     if (!planned) return std::wstring();
-    return L"This also asks NVIDIA to use " + targetName +
-           L" for the CUDA work of any of them that use CUDA. Game Optimizer only does that through a "
-           L"settings entry of its own, so a program NVIDIA already keeps its own settings for - Chrome, "
-           L"Edge and others - is left to NVIDIA Control Panel. The result says which ones changed.";
+    return F(CudaConfirmLineFmt, targetName);
 }
 
 // The same line for Remove, and it exists because Remove CHANGES NVIDIA's settings exactly as Apply does:
@@ -1849,18 +1832,11 @@ inline std::wstring FormatCudaConfirmLine(bool planned, const std::wstring& targ
 inline std::wstring FormatCudaRestoreConfirmLine(size_t count, bool settingOff,
                                                  const std::wstring& blockedReason) {
     if (!blockedReason.empty())
-        return L"Nothing is removed at all: " + blockedReason +
-               L". Game Optimizer does not take a GPU assignment away while the NVIDIA settings entry it "
-               L"made for it has to stay, because that would leave no way back. Try again when it can.";
+        return F(CudaRestoreBlockedFmt, blockedReason);
     if (count == 0) return std::wstring();
-    std::wstring s = L"This also takes away the NVIDIA settings entry Game Optimizer made for " +
-                     std::to_wstring(count) +
-                     (count == 1 ? L" of them, so which GPU CUDA uses goes back to what it was before."
-                                 : L" of them, so which GPU CUDA uses goes back to what it was before.") +
-                     L" The result says which ones changed.";
+    std::wstring s = F(CudaRestoreConfirmFmt, std::to_wstring(count));
     if (settingOff)
-        s += L" Game Optimizer does that whether or not \"Also set which GPU CUDA uses\" is ticked, so a "
-             L"change it made can always be undone.";
+        s += L(CudaRestoreSettingOff);
     return s;
 }
 
@@ -1911,45 +1887,35 @@ struct CudaResultText {
 // The sentence E5 requires, in both dialogs: plain, first among the bad news, and it names the record.
 inline std::wstring FormatCudaUnresolvedLines(const CudaResultText& t) {
     if (!t.anyUnresolved) return std::wstring();
-    std::wstring s = L"\r\n\r\nWhich GPU CUDA uses was changed and could NOT be put back for:" + t.unresolvedLines +
-                     L"\r\nNothing after that was tried, for the GPU setting or for CUDA.";
+    std::wstring s = F(CudaUnresolvedHeadFmt, t.unresolvedLines);
     if (!t.recordPath.empty())
-        s += L" What Game Optimizer made for each one is in:\r\n    " + t.recordPath +
-             L"\r\nRemove assignment reads that file and can try again.";
+        s += F(CudaUnresolvedRecordFmt, t.recordPath);
     return s;
 }
 
 inline std::wstring FormatCudaApplyLines(const CudaResultText& t) {
     std::wstring s;
     if (!t.wholeReason.empty())
-        s += L"\r\n\r\nWhich GPU CUDA uses was not changed for any of them: " + t.wholeReason + L".";
+        s += F(CudaApplyWholeFmt, t.wholeReason);
     if (t.changed > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.changed) + L" of them will use " + t.targetName + L" for CUDA as well.";
+        s += F(CudaApplyChangedFmt, std::to_wstring(t.changed), t.targetName);
     if (t.already > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.already) +
-             (t.already == 1 ? L" already used it for CUDA, so nothing was written there."
-                             : L" already used it for CUDA, so nothing was written for those.");
+        s += F(t.already == 1 ? CudaApplyAlreadyOneFmt : CudaApplyAlreadyManyFmt, std::to_wstring(t.already));
     s += FormatCudaUnresolvedLines(t);
-    if (t.anyRefused) s += L"\r\n\r\nWhich GPU CUDA uses was not changed for:" + t.refusedLines;
+    if (t.anyRefused) s += F(CudaApplyRefusedFmt, t.refusedLines);
     if (t.recordStarted)
-        s += L"\r\n\r\nThe NVIDIA settings entries Game Optimizer made are listed in:\r\n    " + t.recordPath +
-             L"\r\nRemove assignment reads that file and takes them away again.";
+        s += F(CudaApplyRecordFmt, t.recordPath);
     return s;
 }
 
 inline std::wstring FormatCudaRemoveLines(const CudaResultText& t) {
     std::wstring s;
     if (!t.wholeReason.empty())
-        s += L"\r\n\r\nWhich GPU CUDA uses was not put back for any of them: " + t.wholeReason +
-             L", so no GPU assignment was removed either.";
+        s += F(CudaRemoveWholeFmt, t.wholeReason);
     if (t.changed > 0)
-        s += L"\r\n\r\nWhich GPU CUDA uses was put back for " + std::to_wstring(t.changed) + L" of them.";
+        s += F(CudaRemoveChangedFmt, std::to_wstring(t.changed));
     if (t.already > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.already) +
-             (t.already == 1 ? L" of them no longer has NVIDIA settings of its own, so there was nothing to "
-                               L"put back."
-                             : L" of them no longer have NVIDIA settings of their own, so there was nothing "
-                               L"to put back.");
+        s += F(t.already == 1 ? CudaRemoveAlreadyOneFmt : CudaRemoveAlreadyManyFmt, std::to_wstring(t.already));
     // 🔴 R5-1: SAY WHICH OF THE TWO RESTORES HAPPENED. "The entry was taken away" and "only our setting was
     // taken out of an entry that is still there" are different states of the user's driver database, and a
     // result that called both "put back" would leave the second invisible.
@@ -1957,37 +1923,20 @@ inline std::wstring FormatCudaRemoveLines(const CudaResultText& t) {
     // The line is kept with its value emptied, so assigning that application again may use that entry once
     // more; spending the line used to make the entry unreachable forever.
     if (t.keptEntry > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.keptEntry) +
-             (t.keptEntry == 1
-                  ? L" of those had other NVIDIA settings in the same entry, so only Game Optimizer's own "
-                    L"CUDA setting was taken out of it and the entry itself was left standing. Game "
-                    L"Optimizer still notes that entry as one it made, so assigning that application again "
-                    L"can use it."
-                  : L" of those had other NVIDIA settings in the same entry, so only Game Optimizer's own "
-                    L"CUDA setting was taken out of each and those entries were left standing. Game "
-                    L"Optimizer still notes those entries as ones it made, so assigning those applications "
-                    L"again can use them.");
+        s += F(t.keptEntry == 1 ? CudaRemoveKeptEntryOneFmt : CudaRemoveKeptEntryManyFmt,
+               std::to_wstring(t.keptEntry));
     if (t.nothingOfOurs > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.nothingOfOurs) +
-             (t.nothingOfOurs == 1
-                  ? L" of them already had nothing of Game Optimizer's in its NVIDIA settings entry, so "
-                    L"there was nothing to put back and that entry was left alone."
-                  : L" of them already had nothing of Game Optimizer's in their NVIDIA settings entries, so "
-                    L"there was nothing to put back and those entries were left alone.");
+        s += F(t.nothingOfOurs == 1 ? CudaRemoveNothingOfOursOneFmt : CudaRemoveNothingOfOursManyFmt,
+               std::to_wstring(t.nothingOfOurs));
     if (t.noRecord > 0)
-        s += L"\r\n\r\n" + std::to_wstring(t.noRecord) +
-             L" of them never had their CUDA GPU changed here, so there was nothing to put back.";
+        s += F(CudaRemoveNoRecordFmt, std::to_wstring(t.noRecord));
     if (t.anyOrphan)
-        s += L"\r\n\r\nGame Optimizer has no note of changing which GPU CUDA uses for the applications "
-             L"below, and NVIDIA still holds a settings entry named for Game Optimizer for each of them. "
-             L"Nothing was done to those entries:" + t.orphanLines;
+        s += F(CudaRemoveOrphanFmt, t.orphanLines);
     s += FormatCudaUnresolvedLines(t);
     if (t.anyRefused)
-        s += L"\r\n\r\nWhich GPU CUDA uses was not put back for the applications below, so their GPU "
-             L"assignment was left in place and Remove assignment can try again:" + t.refusedLines;
+        s += F(CudaRemoveRefusedFmt, t.refusedLines);
     if (t.anyUnrecorded)
-        s += L"\r\n\r\nPut back, but the record of it could not be updated, so Remove assignment may try "
-             L"these again:" + t.unrecordedLines;
+        s += F(CudaRemoveUnrecordedFmt, t.unrecordedLines);
     return s;
 }
 

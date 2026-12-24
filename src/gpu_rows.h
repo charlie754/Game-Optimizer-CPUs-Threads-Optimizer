@@ -22,6 +22,7 @@
 
 #include "gpu_pref.h"
 #include "gpu_policy.h"
+#include "lang.h"
 #include "util.h"
 
 namespace cd {
@@ -47,10 +48,10 @@ struct GpuRow {
 inline std::wstring FormatRowGpu(const GpuRow& row,
                                   const std::function<std::wstring(const std::wstring&)>& nameFor) {
     // What the registry says (or absence thereof)
-    std::wstring assigned = row.assignedKey.empty() ? L"not assigned" : nameFor(row.assignedKey);
+    std::wstring assigned = row.assignedKey.empty() ? L(GpuRowNotAssigned) : nameFor(row.assignedKey);
 
     // What the process is actually on
-    std::wstring running = row.runningKey.empty() ? L"unknown GPU" : nameFor(row.runningKey);
+    std::wstring running = row.runningKey.empty() ? L(GpuRowUnknownGpu) : nameFor(row.runningKey);
 
     // If they match, return just one name. Otherwise show the mismatch.
     //
@@ -63,7 +64,7 @@ inline std::wstring FormatRowGpu(const GpuRow& row,
         return assigned;
     }
 
-    return assigned + L" -> running on " + running;
+    return assigned + L(GpuRowRunningOnSuffix) + running;
 }
 
 // Is this row's preference actually in effect? Reuses gpu_pref.h's GpuPrefState semantics.
@@ -335,9 +336,6 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
 
     // A lost assignment outranks an opportunity
     if (driftedApps > 0) {
-        std::wstring appWord = (driftedApps == 1) ? L"app" : L"apps";
-        std::wstring actionWord = (driftedApps == 1) ? L"lost its" : L"lost their";
-
         // 🔴 THE OLD SENTENCE WAS A FALSE INSTRUCTION: "restart them to reapply". Restarting does
         // nothing. The preference is keyed by the FULL PATH, the app now runs from a NEW path, and
         // that path has no entry at all - so there is nothing for a restart to reapply. It was
@@ -347,17 +345,8 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
         // W2-G, 2026-12-06: it also says WHERE those rows are - gpuwindow.cpp lists them first and draws their GPU column
         // in amber (pal.warn) - and it names the card's button by its caption, "Assign" (it was "Apply", which Settings'
         // own footer also says, directly below the card). One space between the two sentences.
-        const wchar_t* pron = (driftedApps == 1) ? L"it" : L"them";
-        const wchar_t* subject = (driftedApps == 1) ? L"It is" : L"They are";
-        wchar_t buf[256];
-        int n = swprintf_s(buf, sizeof(buf) / sizeof(buf[0]),
-                          L"%zu %s %s GPU assignment after an update. %s listed first, marked in amber - tick %s "
-                          L"and Assign to put %s on the GPU chosen above.",
-                          driftedApps, appWord.c_str(), actionWord.c_str(), subject, pron, pron);
-        if (n < 0) {
-            return L"";
-        }
-        return std::wstring(buf);
+        if (driftedApps == 1) return L(GpuIsolateDriftedOne);
+        return F(GpuIsolateDriftedManyFmt, std::to_wstring(driftedApps));
     }
 
     // No apps to isolate? Nothing to say.
@@ -366,16 +355,8 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
     }
 
     // Format the count with correct singular/plural
-    std::wstring appWord = (movableApps == 1) ? L"app" : L"apps";
-
-    wchar_t buf[256];
-    int n = swprintf_s(buf, sizeof(buf) / sizeof(buf[0]), L"%zu background %s can be moved to the GPU chosen above.",
-                       movableApps, appWord.c_str());
-    if (n < 0) {
-        return L"";
-    }
-
-    return std::wstring(buf);
+    if (movableApps == 1) return L(GpuIsolateMovableOne);
+    return F(GpuIsolateMovableManyFmt, std::to_wstring(movableApps));
 }
 
 // The status line while the MAIN GPU is the picker's target, shown instead of the movable-count sentence.
@@ -385,8 +366,7 @@ inline std::wstring FormatGpuIsolateStatusLine(size_t movableApps, size_t gpuCou
 // here, and AH5d and AI2a pin its "background" wording for a background target, so this is a separate string.
 // W2-G, 2026-12-06: the button's caption exactly, and the card's own "Assign" (was "Apply").
 inline std::wstring FormatMainGpuStatusLine() {
-    return L"Auto-assign GPU for gaming is off while the main GPU is chosen - it only moves background apps off "
-           L"that GPU. Tick applications and Assign to put them on the main GPU.";
+    return L(GpuStatusMainGpu);
 }
 
 // AN APPLICATION WITH NO GPU VALUE OF ITS OWN, ANOTHER VERSION OF WHICH MAY HOLD A MAIN-GPU PIN: an entry of `reg`
@@ -507,8 +487,7 @@ inline size_t SelectAllPendingCount(const std::vector<GpuRow>& rows, const std::
 // assign is grey, said beside it, as FormatMainGpuStatusLine says it for the main GPU. Wording fixed by the Council
 // round 2 fix spec, v0.5.6; AJ45 pins it.
 inline std::wstring FormatIncompleteScanStatusLine() {
-    return L"Auto-assign GPU for gaming is off because Windows' GPU settings could not all be read, so an application "
-           L"pinned to the main GPU might not be recognised. Tick applications by hand to change them.";
+    return L(GpuStatusIncompleteScan);
 }
 
 // WHAT THE STATUS LINE SAYS WHILE A RUN IS WALKING ITS ROWS (v0.5.9). Apply and Remove used to leave the tab silent
@@ -525,9 +504,9 @@ inline std::wstring FormatIncompleteScanStatusLine() {
 // 🔴 THE SECOND SENTENCE ONLY WHEN THE RUN REALLY HAS A CUDA HALF (founder decision 18). A run with the check box
 // off, or against a non-NVIDIA target, must not see the words CUDA or NVIDIA anywhere.
 inline std::wstring FormatRunProgressLine(bool removing, size_t at, size_t total, bool cudaHalf) {
-    std::wstring line = (removing ? std::wstring(L"Removing ") : std::wstring(L"Assigning ")) + std::to_wstring(at) +
-                        L" of " + std::to_wstring(total) + L".";
-    if (cudaHalf) line += L" NVIDIA's settings are saved once for each application, so this takes a moment.";
+    std::wstring line = std::wstring(removing ? L(GpuRunRemoving) : L(GpuRunAssigning)) + std::to_wstring(at) +
+                        L(GpuRunOf) + std::to_wstring(total) + L".";
+    if (cudaHalf) line += L(GpuRunCudaNotice);
     return line;
 }
 
@@ -544,12 +523,9 @@ inline std::wstring FormatRunProgressLine(bool removing, size_t at, size_t total
 // started on. The sentence speaks of the assignment, which is the one thing the tab reads.
 inline std::wstring FormatNothingToMoveLine(size_t mainGpuPins, size_t possiblePins = 0) {
     if (possiblePins != 0)
-        return L"Some applications were left unticked because another version's GPU setting could not be read. "
-               L"Auto-assign GPU for gaming also leaves main-GPU pins alone. Review the applications and tick them by hand "
-               L"to change them.";
-    if (mainGpuPins == 0) return L"Every application that can be moved is already assigned to that GPU.";
-    return L"Every application that can be moved is already assigned to that GPU or pinned to the main GPU. Auto-assign "
-           L"GPU for gaming leaves applications pinned to the main GPU where they are.";
+        return L(GpuNothingToMovePossiblePins);
+    if (mainGpuPins == 0) return L(GpuNothingToMove);
+    return L(GpuNothingToMovePinned);
 }
 
 // THE STATUS LINE WHEN APPLICATIONS LOST THEIR ASSIGNMENT AND NO GPU IS THE PICKER'S TARGET - adapters that could not be
@@ -566,14 +542,12 @@ inline std::wstring FormatNothingToMoveLine(size_t mainGpuPins, size_t possibleP
 inline std::wstring FormatLostWithoutTargetLine(size_t lostApps, bool aGpuCanBeChosen) {
     if (lostApps == 0) return std::wstring();
     if (aGpuCanBeChosen) {
-        if (lostApps == 1) return L"1 app lost its GPU assignment after an update. Choose a GPU above to assign it again.";
-        return std::to_wstring(lostApps) +
-               L" apps lost their GPU assignment after an update. Choose a GPU above to assign them again.";
+        if (lostApps == 1) return L(GpuLostCanChooseOne);
+        return F(GpuLostCanChooseManyFmt, std::to_wstring(lostApps));
     }
     if (lostApps == 1)
-        return L"1 app lost its GPU assignment after an update. No GPU is available to assign it to right now.";
-    return std::to_wstring(lostApps) +
-           L" apps lost their GPU assignment after an update. No GPU is available to assign them to right now.";
+        return L(GpuLostNoGpuOne);
+    return F(GpuLostNoGpuManyFmt, std::to_wstring(lostApps));
 }
 
 // ---- What survives a refresh of the GPU Assignment tab ------------------------------------------

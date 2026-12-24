@@ -1,7 +1,7 @@
 @echo off
 REM Full build.  Produces build\GameOptimizer.exe
 setlocal enabledelayedexpansion
-set "VCVARS=F:\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set "VCVARS=D:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" ( echo ERROR: vcvars64.bat not found at "%VCVARS%" & exit /b 90 )
 call "%VCVARS%" >nul 2>&1
 call "%~dp0sdkbin.bat"

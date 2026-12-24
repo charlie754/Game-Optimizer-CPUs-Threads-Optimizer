@@ -212,8 +212,7 @@ const CoreDpcStat* StatFor(const IrqState* st, ULONG lp) {
 
 std::wstring GroupSentence(const IrqState* st) {
     if (!st->groupMaskValid) {
-        return L"This page could not work out which processors your game's group holds, so it "
-               L"cannot say whether anything below is inside it.";
+        return L(IrqGroupUnknown);
     }
     return IrqGameGroupSentence(st->groupSource, st->groupMaskName, st->groupMask);
 }
@@ -309,9 +308,8 @@ std::wstring DeviceDetail(const IrqDevice& d) {
     s += L" ";
     s += IrqAgreementText(IrqClassifyAgreement(r), r);
     if (d.hasProblemCode) {
-        s += L" Windows reports a problem with this device (code " +
-             std::to_wstring(d.problemCode) + L"), so its readings may not describe a device "
-             L"that is running.";
+        s += L(IrqDeviceProblemPrefix) + std::to_wstring(d.problemCode) +
+             L(IrqDeviceProblemSuffix);
     }
     return s;
 }
@@ -322,8 +320,7 @@ std::wstring DeviceDetail(const IrqDevice& d) {
 
 std::wstring BuildReport(const IrqState* st) {
     std::wstring s;
-    s += L"Interrupt and DPC readout\r\n";
-    s += L"=========================\r\n\r\n";
+    s += L(IrqReportTitle);
     if (IrqRefusalIsHard(st->refusal)) {
         s += IrqRefusalReason(st->refusal);
         s += L"\r\n";
@@ -343,15 +340,16 @@ std::wstring BuildReport(const IrqState* st) {
         const bool inGroup = IrqLpIsInGameGroup(lp, st->groupLps);
         if (!c || !IrqCoreIsMeasured(*c)) {
             s += IrqNotMeasuredSentence(lp);
-            if (inGroup) s += L"\tin the game's group";
+            if (inGroup) s += L(IrqInGroupReport);
             s += L"\r\n";
             continue;
         }
-        s += L"CPU " + std::to_wstring(lp) + L"\tISR " + IrqFormatPct(c->meanIsrPct) +
-             L"%\tDPC " + IrqFormatPct(c->meanDpcPct) + L"%\tDPC range " +
-             IrqFormatPct(c->minDpcPct) + L"-" + IrqFormatPct(c->maxDpcPct) + L"%\t" +
-             std::to_wstring(c->samples) + L" samples";
-        if (inGroup) s += L"\tin the game's group";
+        s += L(IrqReportCpuPrefix) + std::to_wstring(lp) + L(IrqReportIsrPrefix) +
+             IrqFormatPct(c->meanIsrPct) + L"%" + L(IrqReportDpcPrefix) +
+             IrqFormatPct(c->meanDpcPct) + L"%" + L(IrqReportDpcRangePrefix) +
+             IrqFormatPct(c->minDpcPct) + L"-" + IrqFormatPct(c->maxDpcPct) + L"%" +
+             L"\t" + std::to_wstring(c->samples) + L(IrqReportSamplesSuffix);
+        if (inGroup) s += L(IrqInGroupReport);
         s += L"\r\n";
     }
     s += L"\r\n";
@@ -366,13 +364,15 @@ std::wstring BuildReport(const IrqState* st) {
         const IrqDevice& d = st->devices[i];
         s += (d.friendlyName.empty() ? d.instanceId : d.friendlyName);
         s += L"\r\n\t" + d.instanceId;
-        s += L"\r\n\tMessageNumberLimit: " + LimitColumn(d);
-        s += L"\r\n\tAffinity Policy: " + PolicyColumn(d);
+        s += L(IrqReportLimitPrefix) + LimitColumn(d);
+        s += L(IrqReportPolicyPrefix) + PolicyColumn(d);
         if (d.devicePolicyPresent)
-            s += L" (DevicePolicy " + std::to_wstring(d.devicePolicy) + L")";
-        s += L"\r\n\tAffinity Policy - Temporal: " + TargetColumn(d);
+            s += L(IrqReportDevicePolicyPrefix) + std::to_wstring(d.devicePolicy) +
+                 L(IrqReportDevicePolicySuffix);
+        s += L(IrqReportTemporalPrefix) + TargetColumn(d);
         if (d.targetGroupPresent)
-            s += L" (TargetGroup " + std::to_wstring(d.targetGroup) + L")";
+            s += L(IrqReportTargetGroupPrefix) + std::to_wstring(d.targetGroup) +
+                 L(IrqReportTargetGroupSuffix);
         s += L"\r\n";
     }
     return s;
@@ -735,12 +735,13 @@ void PaintIrq(IrqState* st, HWND hwnd, HDC dc) {
                              : hot ? pal.warn
                              : IrqStillCollecting(st->capturing, st->cores) ? pal.textDim
                              : pal.good;
-        PaintHeading(dc, head, d, dot, L"Interrupt and DPC time, per processor");
+        PaintHeading(dc, head, d, dot, L(IrqHeadingCore));
         // Column headers only over a list that has rows: a refused machine shows none.
         RECT hdr;
         if (!st->allLps.empty() && ColumnHeaderRow(hwnd, st->hCores, d, hdr)) {
-            static const wchar_t* const kCoreLabels[] = { L"Processor", L"Interrupt", L"DPC",
-                                                          L"DPC range", L"Group" };
+            const wchar_t* const kCoreLabels[] = { L(IrqColProcessor), L(IrqColInterrupt),
+                                                   L(IrqColDpc), L(IrqColDpcRange),
+                                                   L(IrqColGroup) };
             PaintColumnHeaders(dc, hdr, CoreColumns(hdr, d), kCoreLabels, d);
         }
     }
@@ -749,11 +750,11 @@ void PaintIrq(IrqState* st, HWND hwnd, HDC dc) {
         theme::DrawCard(dc, st->devCard, d);
         RECT head = CardInner(st->devCard, d);
         head.bottom = head.top + headH;
-        PaintHeading(dc, head, d, pal.textDim, L"PCI devices");
+        PaintHeading(dc, head, d, pal.textDim, L(IrqHeadingDevices));
         RECT hdr;
         if (!st->devices.empty() && ColumnHeaderRow(hwnd, st->hDevices, d, hdr)) {
-            static const wchar_t* const kDeviceLabels[] = { L"Device", L"Message limit",
-                                                            L"Policy", L"Windows target" };
+            const wchar_t* const kDeviceLabels[] = { L(IrqColDevice), L(IrqColMessageLimit),
+                                                     L(IrqColPolicy), L(IrqColWindowsTarget) };
             PaintColumnHeaders(dc, hdr, DeviceColumns(hdr, d), kDeviceLabels, d);
         }
     }
@@ -785,7 +786,8 @@ void DrawCoreRow(IrqState* st, const DRAWITEMSTRUCT* di) {
     const bool hot = c && IrqCoreIsHot(*c);
     const COLORREF valueCol = hot ? (inGroup ? pal.warn : pal.textPrimary) : pal.textSecondary;
 
-    DrawRun(di->hDC, row, col.x[0], col.w[0], L"CPU " + std::to_wstring(lp),
+    DrawRun(di->hDC, row, col.x[0], col.w[0],
+            L(IrqCellCpuPrefix) + std::to_wstring(lp),
             theme::Font::MonoSmall, d, pal.textPrimary);
     if (!measured) {
         // NEVER 0.00% FOR A COUNTER THAT WAS NOT READ. This row is the whole reason the
@@ -793,17 +795,19 @@ void DrawCoreRow(IrqState* st, const DRAWITEMSTRUCT* di) {
         // label: not measured and not in the group are different facts about a processor.
         // While the capture runs the figure is still on its way, and says so.
         DrawRun(di->hDC, row, col.x[1], col.w[1] + col.w[2] + col.w[3],
-                st->capturing ? IrqCollectingCellText() : L"not measured",
+                st->capturing ? IrqCollectingCellText() : L(IrqCellNotMeasured),
                 theme::Font::UiSmall, d, pal.textDim);
         if (inGroup && col.w[4] > 0) {
-            DrawRun(di->hDC, row, col.x[4], col.w[4], L"in the game's group",
+            DrawRun(di->hDC, row, col.x[4], col.w[4], L(IrqCellInGroup),
                     theme::Font::UiSmall, d, pal.textSecondary);
         }
         return;
     }
-    DrawRun(di->hDC, row, col.x[1], col.w[1], L"ISR " + IrqFormatPct(c->meanIsrPct) + L"%",
+    DrawRun(di->hDC, row, col.x[1], col.w[1],
+            L(IrqCellIsrPrefix) + IrqFormatPct(c->meanIsrPct) + L"%",
             theme::Font::MonoSmall, d, valueCol);
-    DrawRun(di->hDC, row, col.x[2], col.w[2], L"DPC " + IrqFormatPct(c->meanDpcPct) + L"%",
+    DrawRun(di->hDC, row, col.x[2], col.w[2],
+            L(IrqCellDpcPrefix) + IrqFormatPct(c->meanDpcPct) + L"%",
             theme::Font::MonoSmall, d, valueCol);
     // The range only. The per-row sample count read as "/ 4n" mid-capture beside a footer
     // that promises an average of 7; the button caption now counts the capture, and the
@@ -812,7 +816,7 @@ void DrawCoreRow(IrqState* st, const DRAWITEMSTRUCT* di) {
             IrqFormatPct(c->minDpcPct) + L"-" + IrqFormatPct(c->maxDpcPct) + L"%",
             theme::Font::MonoSmall, d, pal.textDim);
     if (inGroup && col.w[4] > 0) {
-        DrawRun(di->hDC, row, col.x[4], col.w[4], L"in the game's group",
+        DrawRun(di->hDC, row, col.x[4], col.w[4], L(IrqCellInGroup),
                 theme::Font::UiSmall, d, pal.textSecondary);
     }
 }
@@ -926,7 +930,7 @@ void StartCapture(IrqState* st, HWND hwnd) {
     st->counterError.clear();
     // The Copy button reports its own outcome in its caption, so a new capture puts the
     // caption back rather than leaving "Copied" over numbers that have since been replaced.
-    if (st->hCopy) SetWindowTextW(st->hCopy, L"Copy measurement");
+    if (st->hCopy) SetWindowTextW(st->hCopy, L(IrqCopyCaption));
     std::wstring err;
     st->sampler = IrqSamplerOpen(&err);
     if (!st->sampler) {
@@ -1269,7 +1273,7 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         // is indistinguishable from one that worked.
                         const bool ok = CopyToClipboard(hwnd, BuildReport(st));
                         SetWindowTextW(st->hCopy,
-                                       ok ? L"Copied" : L"Clipboard refused");
+                                       ok ? L(IrqCopied) : L(IrqClipboardRefused));
                     }
                     return 0;
                 case IDC_IRQ_CLOSE:
@@ -1383,7 +1387,7 @@ void ResolveGameGroup(IrqState* st, const Config& cfg, const Topology& topo, Eng
         return;
     }
     if (extremeMoved) {
-        st->groupMaskName = extremeBaseName + L" without Core 0, moved by Extreme game mode";
+        st->groupMaskName = extremeBaseName + L(IrqExtremeGroupSuffix);
         st->groupLps = LpsForIds(topo, extremeIds);
     } else {
         st->groupMaskName = m->name;
@@ -1440,7 +1444,7 @@ void ShowInterruptBench(HWND owner, const Config& cfg, const Topology& topo, Eng
     if (x < work.left) x = work.left;
     if (y < work.top) y = work.top;
 
-    HWND hwnd = CreateWindowExW(0, kIrqClass, L"Game Optimizer - Interrupt and DPC readout",
+    HWND hwnd = CreateWindowExW(0, kIrqClass, L(IrqWindowTitle),
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, owner,
                                 nullptr, GetModuleHandleW(nullptr), st);
     if (!hwnd) {

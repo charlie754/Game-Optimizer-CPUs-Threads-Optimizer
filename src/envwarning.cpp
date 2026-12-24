@@ -55,8 +55,8 @@ enum : int {
 // per-session agent amd3dvcacheUser.exe that is the actual policy engine. It does NOT touch
 // the kernel driver amd3dvcache, which is PnP-loaded onto the ACPI device node, runs whatever
 // the service does, and is inert without the agent. A caption saying "disable" would promise
-// a machine-wide change this button no longer makes.
-const wchar_t kVCacheStopCaption[] = L"Stop AMD 3D V-Cache optimizer";
+// a machine-wide change this button no longer makes. The caption lives in lang.cpp as
+// ChkVCacheStop (shared with the Settings checkbox).
 
 // EXACTLY ONE OF THESE WINDOWS AT A TIME, AND THAT IS NOT SUPPRESSION. The single call site
 // runs once per launch and the warning decision controls whether it appears; this only stops a
@@ -291,7 +291,7 @@ void EnvWarnLayout(EnvWarnState* st, HWND hwnd) {
     // prompt sizes its buttons. The fallback is only reached when there is no DC to ask.
     int vcBtnW = theme::Dp(240, d);
     if (dc && st->hVcDisable) {
-        const SIZE sz = theme::MeasureText(dc, kVCacheStopCaption, theme::Font::UiBody, d);
+        const SIZE sz = theme::MeasureText(dc, L(ChkVCacheStop), theme::Font::UiBody, d);
         vcBtnW = sz.cx + theme::Dp(28, d);
     }
     if (dc) ReleaseDC(hwnd, dc);
@@ -418,7 +418,8 @@ void PaintEnvWarn(EnvWarnState* st, HDC dc) {
         // express there. This window reports the same fact in the same tone rather than
         // contradicting it, so both screens stay true.
         const bool actionable = st->gameModeWarn;
-        const std::wstring pillText = actionable ? L"Needs attention" : L"For information";
+        const std::wstring pillText =
+            actionable ? L(EnvWarnPillAttention) : L(EnvWarnPillInfo);
         const COLORREF pillBg = actionable ? pal.warn : pal.cardBgAlt;
         const COLORREF pillFg = actionable ? theme::PillTextOn(pillBg) : pal.textSecondary;
 
@@ -430,7 +431,7 @@ void PaintEnvWarn(EnvWarnState* st, HDC dc) {
 
         RECT label = head;
         label.right = pill.left - GAPT;
-        PaintHeading(dc, label, d, actionable ? pal.warn : pal.good, L"Windows Game Mode");
+        PaintHeading(dc, label, d, actionable ? pal.warn : pal.good, L(WizardHeadPage2));
     }
 
     if (st->decision.showVCache && !IsRectEmpty(&st->vcCard)) {
@@ -444,7 +445,7 @@ void PaintEnvWarn(EnvWarnState* st, HDC dc) {
         COLORREF vcDot = pal.good;
         if (!st->vcServicePresent) vcDot = pal.textDim;
         else if (st->vcServiceRunning) vcDot = pal.warn;
-        PaintHeading(dc, head, d, vcDot, L"AMD 3D V-Cache");
+        PaintHeading(dc, head, d, vcDot, L(EnvWarnHeadVCache));
     }
 }
 
@@ -490,9 +491,7 @@ void OnVCacheDisable(EnvWarnState* st, HWND hwnd) {
         LogLine(L"[envwarn] AMD V-Cache stop failed, child/error=%lu", error);
         // Deliberately does NOT claim nothing changed: the child may have set the start type
         // and then failed to stop the running service, and it says which in the log.
-        MessageBoxW(hwnd,
-                    L"The AMD 3D V-Cache optimizer change did not complete. See the log for "
-                    L"details.",
+        MessageBoxW(hwnd, L(EnvWarnVCacheChangeFailed),
                     L"Game Optimizer", MB_OK | MB_ICONWARNING);
         return;
     }
@@ -540,7 +539,7 @@ LRESULT CALLBACK EnvWarnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             if (st->decision.showGameMode) {
                 st->hGm = Mk(hwnd, L"EDIT", st->gmBody.c_str(), kRoText, -1);
-                st->hOpen = Mk(hwnd, L"BUTTON", L"Open Game Mode settings",
+                st->hOpen = Mk(hwnd, L"BUTTON", L(WizardBtnOpenGameMode),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_EW_OPENGM);
             }
             if (st->decision.showVCache) {
@@ -549,19 +548,19 @@ LRESULT CALLBACK EnvWarnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // control that would be a no-op still implies something will happen when it
                 // is pressed, and this window's whole job is to be honest about the machine.
                 if (st->vcStopAvailable) {
-                    st->hVcDisable = Mk(hwnd, L"BUTTON", kVCacheStopCaption,
+                    st->hVcDisable = Mk(hwnd, L"BUTTON", L(ChkVCacheStop),
                                         BS_OWNERDRAW | WS_TABSTOP, IDC_EW_VCDISABLE);
                 }
                 // A real checkbox keeps BM_GETCHECK and keyboard toggling in Win32's
                 // hands, just like the Settings checkboxes; owner-draw loses that state.
-                st->hVcHide = Mk(hwnd, L"BUTTON", L"Don't show this again",
+                st->hVcHide = Mk(hwnd, L"BUTTON", L(EnvWarnDontShowAgain),
                                  BS_AUTOCHECKBOX | WS_TABSTOP, IDC_EW_VCHIDE);
             }
             // Dark scrollbars on the read-only texts, as on every dark window's scrolling text
             // (theme::ApplyDarkScrollbars; Council round 1, 2026-12-06).
             if (st->hGm) theme::ApplyDarkScrollbars(st->hGm);
             if (st->hVc) theme::ApplyDarkScrollbars(st->hVc);
-            st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP,
+            st->hClose = Mk(hwnd, L"BUTTON", L(GpuBtnClose), BS_OWNERDRAW | WS_TABSTOP,
                             IDC_EW_CLOSE);
 
             SetCtlFont(st->hGm, theme::Font::UiBody, st->dpi);
@@ -780,7 +779,7 @@ void ShowEnvironmentWarning(HWND owner, Config& cfg, const EnvironmentInfo& env,
         // that opened by itself should not spend a line apologising for a string it could
         // not read.
         if (!env.cpuBrand.empty())
-            st->gmBody = L"CPU: " + env.cpuBrand + L"\r\n\r\n";
+            st->gmBody = std::wstring(L(Page2CpuPrefix)) + env.cpuBrand + L"\r\n\r\n";
         st->gmBody += PopupGameModeText(st->gameModeWarn);
     }
     // THE SECOND ARGUMENT IS decision.showGameMode AND NOTHING ELSE. It is what adds the
@@ -844,7 +843,7 @@ void ShowEnvironmentWarning(HWND owner, Config& cfg, const EnvironmentInfo& env,
     // Alt+Tab, and on the --tray autostart path this is the only visible window the app has:
     // a user who clicked away from it would have no route back.
     HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kEnvWarnClass,
-                                L"Game Optimizer - Environment",
+                                L(EnvWarnTitle),
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, owner,
                                 nullptr, GetModuleHandleW(nullptr), st);
     if (!hwnd) {

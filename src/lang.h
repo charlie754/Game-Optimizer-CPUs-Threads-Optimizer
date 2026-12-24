@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include <initializer_list>
 #include <string>
 
 namespace cd {
@@ -233,6 +234,25 @@ enum StringId {
     WizardP1NoSplit,             // page 1 single-domain paragraph
     WizardP1RecommendedGame,     // "Recommended for the game: "
     WizardP1RecommendedHeavy,    // "Recommended for background apps: "
+    WizardP1DetectedFormat,      // "Detected %s: %d cache domain(s) across %d logical processors."
+    WizardP1ConfidenceHighLong,  // "Detection confidence: High. ..."
+    WizardP1ConfidenceMediumLong,// "Detection confidence: MEDIUM. ..."
+    WizardP1ConfidenceNoneLong,  // "Detection confidence: NONE."
+    WizardP1LogicalProcessors,   // " logical processors: "
+    WizardP1MapFail,             // map control failed text
+    WizardFactVCacheService,     // "AMD 3D V-Cache Performance Optimizer service"
+    WizardDefaultProfileName,    // "Game" fallback profile name
+    Page2CpuPrefix,              // "CPU: "
+    Page2CpuNotReported,         // "(not reported by the registry)"
+    Page2GameModeNotDeterminable,
+    Page2GameModeWarn,
+    Page2GameModeOff,
+    Page2GameModeOnNoConflict,
+    Page2VCacheLead,
+    Page2VCacheActive,
+    Page2VCacheNotDeterminable,
+    Page2VCacheNotInstalled,
+    Page2VCacheInstalledNotActive,
 
     // ---- envwarning_text.h --------------------------------------------------
     PopupGameModeActionable,
@@ -296,8 +316,6 @@ enum StringId {
     // ---- irqwindow.cpp ------------------------------------------------------
     IrqBtnAgain, IrqBtnCopy, IrqBtnClose,
     IrqIntroTitle,               // intro text lines
-    IrqCoreHeader,               // per-core table headers
-    IrqDeviceHeader,             // per-device table headers
 
     // ---- sponsor.cpp (GDI fallback strip) -----------------------------------
     SponsorKofiTitle,            // "Support me on Ko-fi"
@@ -310,6 +328,406 @@ enum StringId {
     SponsorGoatTag1, SponsorGoatTag2,
     SponsorOsd,
     SponsorCopyLine1, SponsorCopyLine2,
+
+    // ---- settings.cpp: supplementary labels, status, prompts ----------------
+    SettingsConfHigh,
+    SettingsConfMedium,
+    SettingsConfNone,
+    SettingsTopologyFormat,
+    StatusAutoPinGameFallback,
+    StatusAutoPinMaskFallback,
+    StatusAutoPinActiveCountFmt,
+    StatusAutoPinActiveMovingFmt,
+    StatusAppSingular, StatusAppPlural,
+    SettingsHeavyAppsUse,
+    StatusKeptPrefix, StatusNowPrefix,
+    StatLogicalProcessors, StatOnThisMachine, StatCacheDomains,
+    SectionEnvironment, SectionProcesses,
+    PillAccessDenied, PillSomeDenied, PillAutoFailed, PillSomeFailed,
+    PillDenied, PillFailed, PillSwept,
+    MsgVCacheChangeIncomplete,
+    MsgSetIdsMismatch,
+    MsgConfigRepairedFmt,
+    MsgConfigSaveFailedFmt,
+    DlgNewProfileName,
+    DlgNewProfileDefault,
+    DlgRenameProfileName,
+    DlgCopySuffix,
+    DlgMaskNotDerived,
+    DlgMaskCopyFirst,
+    DlgNewMaskName,
+    DlgMaskNameEmpty,
+    DlgMaskNameExists,
+    DlgMaskNameBelongsEntryFmt,
+    DlgMaskNameReserved,
+    DlgMaskRemoveAskFmt,
+    DlgMaskUsedByFmt,
+    DlgMaskUsedByOne,
+    DlgMaskUsedByMany,
+    DlgMaskUsedByTail,
+    DlgProfileRemoveAskFmt,
+
+    // ---- settings.cpp: remaining labels, dialogs, inspect report ------------
+    PickerTitle,                 // "Pick a running process"
+    SettingsWindowTitle,         // "Game Optimizer - Settings"
+    GpuPanelCreateFailed,
+    ChkVCacheStop,               // "Stop AMD's 3D V-Cache optimizer"
+    ChkVCacheWarn,               // "Show the AMD 3D V-Cache warning at startup"
+    ChkCudaGpu,                  // "Also set which GPU CUDA uses"
+    BtnVCacheRestore,
+    LblPollInterval,             // "Poll interval (ms):"
+    BtnInspectEllipsis,          // "Inspect processes..."
+    LblInThisMask,               // "In this mask"
+    LblSignaturePrefix,          // "Signature  "
+    MoreAutoPinnedFmt,           // "+%d more auto-pinned"
+    MoreSweptFmt,                // "+%d more swept by extreme mode"
+    MaskParkedMajorityFmt,       // "%d of %d processors in \"%s\" are currently parked - Windows may ignore this assignment."
+    MsgMaskNeedsOneProcessor,
+    MsgVCacheRestoreFailed,
+    MsgVCacheRestoreDone,
+    TitleRestartRequired,        // "Restart required"
+    MsgRunValueFailed,
+    LblCpuPercent,               // "% CPU"
+    DlgExeFilter,                // file dialog filter
+    DlgSelectExeTitle,           // "Select a game executable"
+    InspectTitle,                // "What Game Optimizer assigned"
+    InspectIntro,
+    InspectEngineNotRunning,
+    InspectNothingGoverned,
+    InspectSectionPausedByUs,
+    InspectSuspendCountFmt,      // "%d of %d"
+    InspectSuspendUnknown,       // "unknown"
+    InspectPausedFromTray,       // "paused from the tray"
+    InspectPausedWhileFmt,       // "paused while %s was in front"
+    InspectGameLineFmt,          // "%s (pid %lu) - profile %s; %s; threads suspended: %s; priority: %s\r\n"
+    InspectSectionPauseNotice,
+    InspectSectionCore0,
+    InspectDpcLineFmt,           // "DPC+IRQ %d%% (%d IRQ/s)\r\n"
+    InspectGameMovedOffCore0,
+    InspectSectionExtreme,
+    InspectGamePriorityRaised,
+    InspectBackgroundLoweredFmt,
+    InspectUnnamed,              // "(unnamed)"
+    InspectProcHeaderFmt,        // "%s (pid %lu)\r\n"
+    InspectSuspendedLineFmt,
+    InspectPriorityLineFmt,
+    InspectMaskNone,
+    InspectMaskMissingFmt,
+    InspectMaskLineFmt,
+    InspectExtremeMovedFmt,
+    InspectNotApplied,
+    InspectReadbackOpenFailed,
+    InspectReadbackMatchFmt,
+    InspectReadbackNone,
+    InspectReadbackOtherFmt,
+    InspectParkedAllFmt,
+    InspectParkedSomeFmt,
+    InspectParkedNoneFmt,
+    InspectAffinityUnreadable,
+    InspectAffinityRestrictedFmt,
+    InspectAffinityDefeatNote,
+    InspectAffinityNone,
+    InspectMatchCaveat,
+
+    // ---- envwarning.cpp ------------------------------------------------------
+    EnvWarnTitle,                // "Game Optimizer - Environment"
+    EnvWarnDontShowAgain,        // "Don't show this again"
+    EnvWarnPillAttention,        // "Needs attention"
+    EnvWarnPillInfo,             // "For information"
+    EnvWarnHeadVCache,           // "AMD 3D V-Cache"
+    EnvWarnVCacheChangeFailed,   // "The AMD 3D V-Cache optimizer change did not complete. See the log for details."
+
+    // ---- settings_environment.h: remaining prefixes --------------------------
+    EnvVCachePrefix,             // "AMD 3D V-Cache Performance Optimizer: "
+    EnvVCacheServicePrefix,      // "AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): "
+    EnvStartTypeWord,            // ", start type "
+    EnvVCacheRunningEffect,
+
+    // ---- coremap.cpp: panel header detail and family tags --------------------
+    CoreMapLogicalProcessorsSuffix,  // " - %d logical processors"
+    CoreMapTagNoDomain,          // "no domain"
+    CoreMapTagCache,             // "cache"
+    CoreMapTagFreq,              // "freq"
+    CoreMapTagPerf,              // "perf"
+    CoreMapTagEff,               // "eff"
+    CoreMapTagClass,             // "class"
+    CoreMapTagCcd,               // "ccd"
+    CoreMapTagAll,               // "all"
+    CoreMapTagDomain,            // "domain"
+
+    // ---- settings_warning.h: remaining wording --------------------------------
+    WarnParkedPrefixFmt,         // "Warning: all N processors in \"mask\" are currently parked. "
+    WarnParkedAgentCause,
+    WarnParkedAgentAfterEffect,
+    WarnParkedServiceCause,
+    WarnParkedPresentCause,
+    WarnParkedGenericTail,
+    NameUnreadable,              // "(name unreadable)"
+    ListMoreFmt,                 // " and N more"
+    BackgroundMaskFallback,      // "the background mask"
+    ExtremeProcessOne,           // " process"
+    ExtremeProcessMany,          // " processes"
+    ExtremeInAppsOne,            // " in N app: "
+    ExtremeInAppsMany,           // " in N apps: "
+    ExtremeMoreAppsOne,          // " and N more app"
+    ExtremeMoreAppsMany,         // " and N more apps"
+
+    // ---- main.cpp: remaining notifications ------------------------------------
+    NotifyGameManagedFmt,        // "%s is now managed on %s."
+    MsgStartupDetailPrefix,      // "\n\nDetail: "
+    MsgStartupUnknownException,  // "unknown exception during startup"
+
+    // ---- irq_policy.h ----------------------------------------------------------
+    IrqRefusalNone,
+    IrqRefusalMultiGroup,
+    IrqRefusalTooManyProcessors,
+    IrqRefusalProcessorNumbering,
+    IrqRefusalCountersUnavailable,
+    IrqRefusalUnknown,
+    IrqNoProcessors,
+    IrqProcessorOne,
+    IrqProcessorMany,
+    IrqCpuListWithCountFmt,      // "CPUs %s (%s %s)"
+    IrqAgreementUnreadable,
+    IrqAgreementNeitherPresent,
+    IrqAgreementPolicyOnlyFmt,
+    IrqAgreementTargetOnlyFmt,
+    IrqAgreementAgreeFmt,
+    IrqAgreementDisagreeFmt,
+    IrqAgreementUnknown,
+    IrqPolicyNotSet,
+    IrqPolicySetFmt,
+    IrqPolicyUnreadable,
+    IrqPolicyUnknown,
+    IrqGameGroupLive,
+    IrqGameGroupDefault,
+    IrqGameGroupUnknown,
+    IrqGameGroupFallback,
+    IrqBenchIntro,
+    IrqCardHeading,
+    IrqCardLine,
+    IrqCardButton,
+    IrqDeviceHeading,
+    IrqNoDevices,
+    IrqWindowsChooses,
+    IrqUnreadableColumn,
+    IrqNotRecorded,
+    IrqNotSet,
+    IrqNotStartedFmt,
+    IrqCollectingCell,
+    IrqHotCoreLeadFmt,
+    IrqHotCoreTailFmt,
+    IrqNoHotCoreFmt,
+    IrqHotCoreOutsideLeadFmt,
+    IrqHotCoreOutsideTail,
+    IrqNoGroupMeasuredLead,
+    IrqNoGroupMeasuredTail,
+    IrqNotMeasuredFmt,
+    IrqReproLead,
+    IrqReproMiddle,
+    IrqReproTail,
+    IrqMeasuringFmt,
+    IrqMeasuredAgainst,
+
+    // ---- irqwindow.cpp ---------------------------------------------------------
+    IrqGroupUnknown,
+    IrqDeviceProblemPrefix,
+    IrqDeviceProblemSuffix,
+    IrqReportTitle,
+    IrqInGroupReport,
+    IrqReportCpuPrefix,
+    IrqReportIsrPrefix,
+    IrqReportDpcPrefix,
+    IrqReportDpcRangePrefix,
+    IrqReportSamplesSuffix,
+    IrqReportLimitPrefix,
+    IrqReportPolicyPrefix,
+    IrqReportDevicePolicyPrefix,
+    IrqReportDevicePolicySuffix,
+    IrqReportTemporalPrefix,
+    IrqReportTargetGroupPrefix,
+    IrqReportTargetGroupSuffix,
+    IrqHeadingCore,
+    IrqColProcessor, IrqColInterrupt, IrqColDpc, IrqColDpcRange, IrqColGroup,
+    IrqHeadingDevices,
+    IrqColDevice, IrqColMessageLimit, IrqColPolicy, IrqColWindowsTarget,
+    IrqCellCpuPrefix,
+    IrqCellNotMeasured,
+    IrqCellInGroup,
+    IrqCellIsrPrefix,
+    IrqCellDpcPrefix,
+    IrqCopyCaption,
+    IrqCopied,
+    IrqClipboardRefused,
+    IrqExtremeGroupSuffix,
+    IrqWindowTitle,
+
+    // ---- gpuwindow.cpp + gpu_rows.h ------------------------------------------
+    GpuNameWindowsPowerSaving,
+    GpuNameWindowsHighPerformance,
+    GpuNameUnreadable,
+    GpuRowNoteLost,
+    GpuRowNoteWasOnPrefix,
+    GpuMainGpuPrefix,
+    GpuMainGpuSuffix,
+    GpuAnotherGpu,
+    GpuTagProfileGame,
+    GpuTagSystem,
+    GpuAssignLabel,
+    GpuBtnAssign,
+    GpuBtnBack,
+    GpuRefuseAutoUnsafe,
+    GpuMsgTargetLost,
+    GpuListedMoreFmt,
+    GpuCudaLeftInPlacePrefix,
+    GpuCudaNotFinished,
+    GpuCudaTakenOutRecordFailed,
+    GpuCudaPutBackRecordFailed,
+    GpuCudaLeftBecauseNotPutBack,
+    GpuCudaNotChangedRecordStillNames,
+    GpuChangedUnrecorded,
+    GpuRefuseRestoreNotStarted,
+    GpuMsgRestoreNotStartedFmt,
+    GpuHeadingNotWritten,
+    GpuHeadingNotRemoved,
+    GpuHeadingNothingToRemove,
+    GpuHeadingAlreadySet,
+    GpuHeadingWrittenUnconfirmed,
+    GpuHeadingChangedUnconfirmed,
+    GpuHeadingNotTried,
+    GpuChangedListedOne,
+    GpuChangedListedMany,
+    GpuMsgAssignedFmt,
+    GpuMsgRemovedOne,
+    GpuMsgRemovedMany,
+    GpuRestartApps,
+    GpuRestartCuda,
+    GpuRemoveReturnDefault,
+    GpuErrAdaptersUnreadable,
+    GpuNothingToMovePossiblePins,
+    GpuNothingToMovePinned,
+    GpuIsolateDriftedOne,
+    GpuIsolateDriftedManyFmt,
+    GpuIsolateMovableOne,
+    GpuIsolateMovableManyFmt,
+    GpuRunRemoving,
+    GpuRunAssigning,
+    GpuRunOf,
+    GpuRunCudaNotice,
+    GpuLostCanChooseOne,
+    GpuLostCanChooseManyFmt,
+    GpuLostNoGpuOne,
+    GpuLostNoGpuManyFmt,
+    GpuRowNotAssigned,
+    GpuRowUnknownGpu,
+    GpuRowRunningOnSuffix,
+
+    // ---- gpu_edit.h ----------------------------------------------------------
+    GpuEditErrorSuffixFmt,
+    GpuEditRefusedChanged,
+    GpuEditRefusedCheckUnreadable,
+    GpuEditRefusedNotCommitted6704,
+    GpuEditRefusedNotCommittedFmt,
+    GpuEditRefusedUnavailableFmt,
+    GpuEditRefusedNoLongerAllowed,
+    GpuEditRefusedDefaultFmt,
+    GpuEditStopRestore,
+    GpuEditNoAssignmentToRemove,
+    GpuEditAlreadyExactly,
+    GpuEditChangedUnreadableBack,
+    GpuEditChangedDifferentBack,
+    GpuEditStopCudaNotPutBack,
+    GpuEditRefusedPrepareUnreadable,
+    GpuEditRefusedPrepareChanged,
+    GpuEditRefusedPrepareNotEditable,
+    GpuEditNoticeOne,
+    GpuEditNoticeManyFmt,
+    GpuEditNoticeRestoreLists,
+    GpuEditNoticeMissingFromFile,
+    GpuEditNoticeUncheckedRestore,
+    GpuEditNoticePreviousValueEvery,
+    GpuEditNoticeNoRestore,
+    GpuEditNoticeMoreFmt,
+    GpuEditNoticePendingExplained,
+    GpuEditRestoreSavedFmt,
+    GpuEditRestoreMissingFmt,
+    GpuEditRestoreNoFileFmt,
+    GpuEditRestoreKeptAtFmt,
+    GpuEditRestoreCannotOpenPrev,
+    GpuEditRestoreCannotOpenDelete,
+    GpuEditAssignConfirmOneFmt,
+    GpuEditAssignConfirmManyFmt,
+    GpuEditAssignExplain,
+    GpuEditAssignMainGpuFmt,
+    GpuEditAssignIntegratedFmt,
+    GpuEditAssignReplacingOneFmt,
+    GpuEditAssignReplacingManyFmt,
+    GpuEditRemoveConfirmOneFmt,
+    GpuEditRemoveConfirmManyFmt,
+    GpuEditRemoveExplain,
+
+    // ---- gpu_cuda.h ----------------------------------------------------------
+    CudaNoNvidiaDriver,
+    CudaNoNvidiaGpuForKey,
+    CudaAmbiguousIdenticalCards,
+    CudaNoIdForGpu,
+    CudaSeveralIdsForGpu,
+    CudaSeveralToExclude,
+    CudaSessionRefused,
+    CudaNameAlreadyInUse,
+    CudaProfileNameTaken,
+    CudaProfileNotCreated,
+    CudaNoWayToUndo,
+    CudaNoWayToListSettings,
+    CudaSettingNotWritten,
+    CudaSettingNotRemoved,
+    CudaSettingsUnknown,
+    CudaSettingNotOurs,
+    CudaNotSaved,
+    CudaCouldNotRead,
+    CudaCouldNotLookUp,
+    CudaMembershipUnknown,
+    CudaRecordUnreadable,
+    CudaRecordUnusable,
+    CudaRecordedProfileChanged,
+    CudaChangedSinceWritten,
+    CudaProfileNotRemoved,
+    CudaNotRecorded,
+    CudaNotConfirmed,
+    CudaNotUndone,
+    CudaManagesBaseFmt,
+    CudaManagesNoRecord,
+    CudaManagesOneOther,
+    CudaManagesManyOtherFmt,
+    CudaManagesSuffix,
+    CudaNameInUseBaseFmt,
+    CudaMembershipLineFmt,
+    CudaOrphanLineFmt,
+    CudaRecordPlaceFmt,
+    CudaConfirmLineFmt,
+    CudaRestoreBlockedFmt,
+    CudaRestoreConfirmFmt,
+    CudaRestoreSettingOff,
+    CudaApplyWholeFmt,
+    CudaApplyChangedFmt,
+    CudaApplyAlreadyOneFmt,
+    CudaApplyAlreadyManyFmt,
+    CudaUnresolvedHeadFmt,
+    CudaUnresolvedRecordFmt,
+    CudaApplyRefusedFmt,
+    CudaApplyRecordFmt,
+    CudaRemoveWholeFmt,
+    CudaRemoveChangedFmt,
+    CudaRemoveAlreadyOneFmt,
+    CudaRemoveAlreadyManyFmt,
+    CudaRemoveKeptEntryOneFmt,
+    CudaRemoveKeptEntryManyFmt,
+    CudaRemoveNothingOfOursOneFmt,
+    CudaRemoveNothingOfOursManyFmt,
+    CudaRemoveNoRecordFmt,
+    CudaRemoveOrphanFmt,
+    CudaRemoveRefusedFmt,
+    CudaRemoveUnrecordedFmt,
 
     StringIdCount,               // sentinel - always last
 };
@@ -347,6 +765,17 @@ inline std::wstring F(StringId id, std::wstring a, std::wstring b, std::wstring 
     if (at != std::wstring::npos) { s.replace(at, 2, b); at = s.find(L"%s", at + b.size()); }
     if (at != std::wstring::npos) { s.replace(at, 2, c); at = s.find(L"%s", at + c.size()); }
     if (at != std::wstring::npos) s.replace(at, 2, d);
+    return s;
+}
+inline std::wstring Fmt(StringId id, std::initializer_list<std::wstring> args) {
+    std::wstring s = L(id);
+    size_t pos = 0;
+    for (const std::wstring& a : args) {
+        size_t at = s.find(L"%s", pos);
+        if (at == std::wstring::npos) break;
+        s.replace(at, 2, a);
+        pos = at + a.size();
+    }
     return s;
 }
 
