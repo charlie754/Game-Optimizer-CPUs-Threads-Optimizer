@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "lang.h"
 #include "util.h"
 #include "config.h"
 #include "firstrun_text.h"
@@ -194,29 +195,24 @@ std::wstring FormatLps(std::vector<ULONG> lps) {
 std::wstring Page1Summary(const Topology& t) {
     std::wstring s = t.summary;
     if (s.empty()) {
-        s = std::wstring(L"Detected ") + KindName(t.kind) + L": " +
-            std::to_wstring(t.domains.size()) + L" cache domain(s) across " +
-            std::to_wstring(t.totalLogicalProcessors) + L" logical processors.";
+        wchar_t buf[256];
+        swprintf_s(buf, L(WizardP1DetectedFormat), KindName(t.kind),
+                   static_cast<int>(t.domains.size()), static_cast<int>(t.totalLogicalProcessors));
+        s = buf;
     }
     s += L"\r\n\r\n";
 
     if (t.confidence == Confidence::High) {
-        s += L"Detection confidence: High. The cache domains are clearly distinguishable, "
-             L"so the masks below should be right as they stand.";
+        s += L(WizardP1ConfidenceHighLong);
     } else if (t.confidence == Confidence::Medium) {
-        s += L"Detection confidence: MEDIUM. The cache domains report the same L3 size, so "
-             L"which one is called \"CCD0\" is a guess and not a measurement. Look at the "
-             L"map before you trust it, and edit it if the wrong cores are highlighted.";
+        s += L(WizardP1ConfidenceMediumLong);
     } else {
-        s += L"Detection confidence: NONE.";
+        s += L(WizardP1ConfidenceNoneLong);
     }
 
     if (t.kind == TopologyKind::SingleDomain || t.domains.size() <= 1) {
-        s += L"\r\n\r\nNo CCD split was found on this CPU: every logical processor shares "
-             L"one last-level cache. There is no second cache domain to move background "
-             L"work onto, so this tool cannot give a game an isolated CCD here. Only the "
-             L"SMT masks (\"All no SMT\") will change anything, and the effect of those is "
-             L"much smaller. Nothing below will do more than that on this machine.";
+        s += L"\r\n\r\n";
+        s += L(WizardP1NoSplit);
     }
     return s;
 }
@@ -229,14 +225,16 @@ std::wstring Page1Masks(const Topology& t) {
         s += m.name;
         s += L"   -   ";
         s += std::to_wstring(m.ids.size());
-        s += L" logical processors: ";
+        s += L(WizardP1LogicalProcessors);
         s += FormatLps(LpsForIds(t, m.ids));
         s += L"\r\n";
     }
     if (!t.defaultGameMask.empty()) {
-        s += L"\r\nRecommended for the game: ";
+        s += L"\r\n";
+        s += L(WizardP1RecommendedGame);
         s += t.defaultGameMask;
-        s += L"\r\nRecommended for background apps: ";
+        s += L"\r\n";
+        s += L(WizardP1RecommendedHeavy);
         s += t.defaultHeavyMask;
         s += L"\r\n";
     }
@@ -402,15 +400,12 @@ void FillProcList(WizardState* st) {
 void UpdateSelectionLine(WizardState* st) {
     std::wstring s;
     if (st->useExample) {
-        s = L"Selected: the shipped \"Overwatch\" example profile will be enabled. You can "
-            L"edit or delete it in Settings.";
+        s = L(WizardSelectedExample);
     } else if (!st->pickedGame.empty()) {
         // One space before the bracket: three read as a doubled gap (visual gate round 6c).
-        s = L"Selected: " + st->pickedGame +
-            L" (a profile will be created for it, using the recommended masks)";
+        s = F(WizardSelectedGame, st->pickedGame);
     } else {
-        s = L"Nothing selected. Skip is fine - the tray works with zero profiles and simply "
-            L"reads idle until you add one.";
+        s = L(WizardNothingSelected);
     }
     SetWindowTextW(st->hP3Sel, s.c_str());
 }
@@ -430,12 +425,12 @@ void ShowPage(WizardState* st, HWND hwnd) {
     if (st->hP2Open && !st->gameModeWarn) ShowWindow(st->hP2Open, SW_HIDE);
 
     EnableWindow(st->hBack, st->page > 0);
-    SetWindowTextW(st->hNext, st->page == 2 ? L"Finish" : L"Next >");
+    SetWindowTextW(st->hNext, st->page == 2 ? L(WizardBtnFinish) : L(WizardBtnNext));
 
-    static const wchar_t* kTitles[3] = {
-        L"Game Optimizer - 1 of 3: What we found",
-        L"Game Optimizer - 2 of 3: Windows Game Mode",
-        L"Game Optimizer - 3 of 3: Pick your first game"
+    const wchar_t* kTitles[3] = {
+        L(WizardTitlePage1),
+        L(WizardTitlePage2),
+        L(WizardTitlePage3)
     };
     SetWindowTextW(hwnd, kTitles[st->page]);
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -490,10 +485,10 @@ void WizardLayout(WizardState* st, HWND hwnd) {
     const int footerTop = ch - PAD - BH;
     const int bodyBottom = footerTop - GAP;
 
-    WizLayout& L = st->lay;
-    SetRect(&L.title, PAD, PAD, cw - PAD, PAD + titleH);
-    SetRect(&L.subtitle, PAD, PAD + titleH, cw - PAD, PAD + titleH + subH);
-    SetRect(&L.steps, PAD, footerTop, PAD + theme::Dp(64, d), footerTop + BH);
+    WizLayout& lay = st->lay;
+    SetRect(&lay.title, PAD, PAD, cw - PAD, PAD + titleH);
+    SetRect(&lay.subtitle, PAD, PAD + titleH, cw - PAD, PAD + titleH + subH);
+    SetRect(&lay.steps, PAD, footerTop, PAD + theme::Dp(64, d), footerTop + BH);
 
     // ---- footer ----
     MoveWindow(st->hNext, cw - PAD - BW, footerTop, BW, BH, TRUE);
@@ -519,10 +514,10 @@ void WizardLayout(WizardState* st, HWND hwnd) {
             ReleaseDC(hwnd, mdc);
         }
 
-        SetRect(&L.p1Card, PAD, y, cw - PAD, y + PAD + capH + GAPT + sumH + PAD);
-        RECT in = CardInner(L.p1Card, d);
+        SetRect(&lay.p1Card, PAD, y, cw - PAD, y + PAD + capH + GAPT + sumH + PAD);
+        RECT in = CardInner(lay.p1Card, d);
         MoveWindow(st->hP1Sum, in.left, in.top + capH + GAPT, in.right - in.left, sumH, TRUE);
-        y = L.p1Card.bottom + GAP;
+        y = lay.p1Card.bottom + GAP;
 
         // The core map paints its own surface, so it sits directly on the app background
         // rather than inside a card - two nested panels would only add noise.
@@ -536,8 +531,8 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         const int minCard = PAD + capH + GAPT + minTxt + PAD;
         int mcBottom = btnY - GAP;
         if (mcBottom - y < minCard) mcBottom = y + minCard;
-        SetRect(&L.p1MasksCard, PAD, y, cw - PAD, mcBottom);
-        RECT in2 = CardInner(L.p1MasksCard, d);
+        SetRect(&lay.p1MasksCard, PAD, y, cw - PAD, mcBottom);
+        RECT in2 = CardInner(lay.p1MasksCard, d);
         int mt = in2.top + capH + GAPT;
         int mh = in2.bottom - mt;
         if (mh < minTxt) mh = minTxt;
@@ -555,7 +550,7 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         int y = contentTop;
         const int noteH = theme::Dp(30, d);
         const int noteTop = bodyBottom - noteH;
-        SetRect(&L.p2Note, PAD, noteTop, cw - PAD, noteTop + noteH);
+        SetRect(&lay.p2Note, PAD, noteTop, cw - PAD, noteTop + noteH);
 
         const int gmExtra = st->gameModeWarn ? (GAPT + BH) : 0;
         const int minGm = PAD + rowH + GAPT + theme::Dp(60, d) + gmExtra + PAD;
@@ -568,17 +563,17 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         int vcH = avail - gmH;
         if (vcH < minVc) vcH = minVc;
 
-        SetRect(&L.p2GmCard, PAD, y, cw - PAD, y + gmH);
-        RECT in = CardInner(L.p2GmCard, d);
+        SetRect(&lay.p2GmCard, PAD, y, cw - PAD, y + gmH);
+        RECT in = CardInner(lay.p2GmCard, d);
         int et = in.top + rowH + GAPT;
         int eb = in.bottom - gmExtra;
         if (eb - et < minTxt) eb = et + minTxt;
         MoveWindow(st->hP2Gm, in.left, et, in.right - in.left, eb - et, TRUE);
         MoveWindow(st->hP2Open, in.left, in.bottom - BH, theme::Dp(210, d), BH, TRUE);
-        y = L.p2GmCard.bottom + GAP;
+        y = lay.p2GmCard.bottom + GAP;
 
-        SetRect(&L.p2VcCard, PAD, y, cw - PAD, y + vcH);
-        RECT in2 = CardInner(L.p2VcCard, d);
+        SetRect(&lay.p2VcCard, PAD, y, cw - PAD, y + vcH);
+        RECT in2 = CardInner(lay.p2VcCard, d);
         int vt = in2.top + rowH + GAPT;
         int vh = in2.bottom - vt;
         if (vh < minTxt) vh = minTxt;
@@ -594,25 +589,25 @@ void WizardLayout(WizardState* st, HWND hwnd) {
         const int minCard = PAD + RH + GAPT + theme::Dp(80, d) + PAD;
         int cardBottom = selY - GAP;
         if (cardBottom - y < minCard) cardBottom = y + minCard;
-        SetRect(&L.p3Card, PAD, y, cw - PAD, cardBottom);
+        SetRect(&lay.p3Card, PAD, y, cw - PAD, cardBottom);
 
-        RECT in = CardInner(L.p3Card, d);
+        RECT in = CardInner(lay.p3Card, d);
         const int lblW = theme::Dp(46, d);
-        SetRect(&L.p3FilterLbl, in.left, in.top, in.left + lblW, in.top + RH);
+        SetRect(&lay.p3FilterLbl, in.left, in.top, in.left + lblW, in.top + RH);
         // THE FILTER IS A PAINTED INPUT BOX, as every single-line input in Settings is: the
         // frame is PaintWizard's (theme::DrawInputChrome) and the EDIT sits inside it with its
         // text centred. A bare EDIT was an inputBg strip on the card with no edge at all
         // (visual gate round 6c, 2026-12-07).
-        SetRect(&L.p3FilterBox, in.left + lblW, in.top, in.right, in.top + RH);
+        SetRect(&lay.p3FilterBox, in.left + lblW, in.top, in.right, in.top + RH);
         {
-            RECT er = L.p3FilterBox;
+            RECT er = lay.p3FilterBox;
             if (HDC fdc = GetDC(st->hP3Filter)) {
                 HFONT font = reinterpret_cast<HFONT>(SendMessageW(st->hP3Filter, WM_GETFONT, 0, 0));
                 HGDIOBJ old = font ? SelectObject(fdc, font) : nullptr;
                 TEXTMETRICW tm;
                 ZeroMemory(&tm, sizeof(tm));
                 if (GetTextMetricsW(fdc, &tm))
-                    er = theme::InputEditRect(L.p3FilterBox, static_cast<int>(tm.tmHeight), d);
+                    er = theme::InputEditRect(lay.p3FilterBox, static_cast<int>(tm.tmHeight), d);
                 if (old && old != HGDI_ERROR) SelectObject(fdc, old);
                 ReleaseDC(st->hP3Filter, fdc);
             }
@@ -698,38 +693,38 @@ void PaintFactRow(HDC dc, const RECT& row, int dpi, COLORREF dot, const std::wst
 void PaintWizard(WizardState* st, HDC dc) {
     const theme::Palette& pal = theme::P();
     const int d = st->dpi;
-    const WizLayout& L = st->lay;
+    const WizLayout& lay = st->lay;
     const int capH = theme::Dp(18, d);
     const int rowH = theme::Dp(20, d);
     const int dotR = theme::Dp(4, d);
     const int GAPT = theme::Dp(theme::metric::kGapTight, d);
     const int page = (st->page >= 0 && st->page <= 2) ? st->page : 0;
 
-    static const wchar_t* kHead[3] = {
-        L"What we found", L"Windows Game Mode", L"Pick your first game"
+    const wchar_t* kHead[3] = {
+        L(WizardHeadPage1), L(WizardHeadPage2), L(WizardHeadPage3)
     };
-    static const wchar_t* kStep[3] = { L"Step 1 of 3", L"Step 2 of 3", L"Step 3 of 3" };
+    const wchar_t* kStep[3] = { L(WizardStep1), L(WizardStep2), L(WizardStep3) };
 
-    theme::DrawText(dc, L.title, kHead[page], theme::Font::UiTitle, d, pal.textPrimary,
+    theme::DrawText(dc, lay.title, kHead[page], theme::Font::UiTitle, d, pal.textPrimary,
                     kLineFmt);
-    theme::DrawText(dc, L.subtitle, kStep[page], theme::Font::UiSmall, d, pal.textDim,
+    theme::DrawText(dc, lay.subtitle, kStep[page], theme::Font::UiSmall, d, pal.textDim,
                     kLineFmt);
 
     if (page == 0) {
-        theme::DrawCard(dc, L.p1Card, d);
-        RECT in = CardInner(L.p1Card, d);
+        theme::DrawCard(dc, lay.p1Card, d);
+        RECT in = CardInner(lay.p1Card, d);
         RECT cap = in;
         cap.bottom = cap.top + capH;
 
         // Detection confidence as a pill: the single fact that decides whether the masks
         // below can be trusted as they stand.
-        std::wstring pillText = L"Confidence: None";
+        std::wstring pillText = L(WizardConfidenceNone);
         COLORREF pillBg = pal.danger;
         if (st->topo->confidence == Confidence::High) {
-            pillText = L"Confidence: High";
+            pillText = L(WizardConfidenceHigh);
             pillBg = pal.good;
         } else if (st->topo->confidence == Confidence::Medium) {
-            pillText = L"Confidence: Medium";
+            pillText = L(WizardConfidenceMedium);
             pillBg = pal.warn;
         }
         // Dark text on every bright fill, the red one included (founder decision 2026-12-06).
@@ -743,55 +738,52 @@ void PaintWizard(WizardState* st, HDC dc) {
         RECT capText = cap;
         capText.right = pill.left - GAPT;
         if (capText.right > capText.left) {
-            theme::DrawText(dc, capText, L"Detection summary", theme::Font::UiSmall, d,
+            theme::DrawText(dc, capText, L(WizardCardDetectionSummary), theme::Font::UiSmall, d,
                             pal.textSecondary, kLineFmt);
         }
 
-        theme::DrawCard(dc, L.p1MasksCard, d);
-        RECT in2 = CardInner(L.p1MasksCard, d);
+        theme::DrawCard(dc, lay.p1MasksCard, d);
+        RECT in2 = CardInner(lay.p1MasksCard, d);
         RECT cap2 = in2;
         cap2.bottom = cap2.top + capH;
-        theme::DrawText(dc, cap2, L"Masks derived for this CPU", theme::Font::UiSmall, d,
+        theme::DrawText(dc, cap2, L(WizardCardMasksDerived), theme::Font::UiSmall, d,
                         pal.textSecondary, kLineFmt);
     } else if (page == 1) {
-        theme::DrawCard(dc, L.p2GmCard, d);
-        RECT in = CardInner(L.p2GmCard, d);
+        theme::DrawCard(dc, lay.p2GmCard, d);
+        RECT in = CardInner(lay.p2GmCard, d);
         RECT row = in;
         row.bottom = row.top + rowH;
         COLORREF gmDot = pal.good;
         if (st->gameModeWarn) gmDot = pal.warn;
         else if (!st->env.gameModeKeyPresent) gmDot = pal.textDim;
-        PaintFactRow(dc, row, d, gmDot, L"Windows Game Mode", Page2GameModeTag(st->env));
+        PaintFactRow(dc, row, d, gmDot, L(WizardHeadPage2), Page2GameModeTag(st->env));
 
-        theme::DrawCard(dc, L.p2VcCard, d);
-        RECT in2 = CardInner(L.p2VcCard, d);
+        theme::DrawCard(dc, lay.p2VcCard, d);
+        RECT in2 = CardInner(lay.p2VcCard, d);
         RECT row2 = in2;
         row2.bottom = row2.top + rowH;
         COLORREF vcDot = pal.good;
         if (!st->env.amdVCacheServicePresent) vcDot = pal.textDim;
         else if (st->env.amdVCacheServiceRunning) vcDot = pal.warn;
-        PaintFactRow(dc, row2, d, vcDot, L"AMD 3D V-Cache Performance Optimizer service",
+        PaintFactRow(dc, row2, d, vcDot, L(WizardFactVCacheService),
                      Page2VCacheTag(st->env));
 
-        theme::DrawText(dc, L.p2Note,
-                        // "This wizard", not "Game Optimizer": the environment warning's Stop
-                        // button does stop the V-Cache service when asked (Codex round 6).
-                        L"This wizard never changes either setting, and neither one stops "
-                        L"you continuing.",
+        theme::DrawText(dc, lay.p2Note,
+                        L(WizardNoteEnv),
                         theme::Font::UiSmall, d, pal.textDim,
                         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
     } else {
-        theme::DrawCard(dc, L.p3Card, d);
-        theme::DrawText(dc, L.p3FilterLbl, L"Filter:", theme::Font::UiSmall, d,
+        theme::DrawCard(dc, lay.p3Card, d);
+        theme::DrawText(dc, lay.p3FilterLbl, L(WizardFilterLabel), theme::Font::UiSmall, d,
                         pal.textSecondary, kLineFmt);
         // The filter's frame. This window is WS_CLIPCHILDREN, so the fill reaches only the
         // band around the EDIT, never its text; the border shows focus as Settings' inputs do.
-        theme::DrawInputChrome(dc, L.p3FilterBox, d, GetFocus() == st->hP3Filter, false);
+        theme::DrawInputChrome(dc, lay.p3FilterBox, d, GetFocus() == st->hP3Filter, false);
     }
 
     // Step indicator, bottom left.
-    int cx = L.steps.left + dotR;
-    const int cy = (L.steps.top + L.steps.bottom) / 2;
+    int cx = lay.steps.left + dotR;
+    const int cy = (lay.steps.top + lay.steps.bottom) / 2;
     for (int i = 0; i < 3; ++i) {
         theme::DrawStatusDot(dc, cx, cy, dotR, i == page ? pal.accent : pal.borderStrong);
         cx += theme::Dp(14, d);
@@ -830,7 +822,7 @@ void CommitChoice(WizardState* st) {
     std::wstring name = base;
     size_t dot = name.find_last_of(L'.');
     if (dot != std::wstring::npos && dot > 0) name = name.substr(0, dot);
-    if (name.empty()) name = L"Game";
+    if (name.empty()) name = L(WizardDefaultProfileName);
 
     Profile p;
     p.name = name;
@@ -884,18 +876,14 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const DWORD gle = GetLastError();
                 LogLine(L"firstrun: the core map control could not be created "
                         L"(class %s), gle=%lu", kCoreMapClass, gle);
-                st->hP1MapFail = Mk(hwnd, L"STATIC",
-                                    L"The CPU Core Map could not be created, so the per-core view "
-                                    L"is not shown. The summary and mask text below still "
-                                    L"describe what was detected. See GameOptimizer.log in the "
-                                    L"config folder.",
+                st->hP1MapFail = Mk(hwnd, L"STATIC", L(WizardP1MapFail),
                                     SS_LEFT, -1);
             }
             st->hP1Masks = Mk(hwnd, L"EDIT", Page1Masks(*st->topo).c_str(),
                               kRoText | WS_TABSTOP, -1);
-            st->hP1Looks = Mk(hwnd, L"BUTTON", L"Looks right",
+            st->hP1Looks = Mk(hwnd, L"BUTTON", L(WizardBtnLooksRight),
                               BS_OWNERDRAW | WS_TABSTOP, IDC_FR_LOOKS);
-            st->hP1Edit = Mk(hwnd, L"BUTTON", L"Let me edit",
+            st->hP1Edit = Mk(hwnd, L"BUTTON", L(WizardBtnLetMeEdit),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_FR_EDIT);
 
             // ---- page 2 ----
@@ -903,7 +891,7 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hP2Gm = Mk(hwnd, L"EDIT",
                            Page2GameModeText(st->env, *st->topo, st->gameModeWarn).c_str(),
                            kRoText | WS_TABSTOP, -1);
-            st->hP2Open = Mk(hwnd, L"BUTTON", L"Open Game Mode settings",
+            st->hP2Open = Mk(hwnd, L"BUTTON", L(WizardBtnOpenGameMode),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_FR_OPENGM);
             st->hP2VCache = Mk(hwnd, L"EDIT", Page2VCacheText(st->env, true).c_str(),
                                kRoText | WS_TABSTOP, -1);
@@ -918,11 +906,11 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hP3List = Mk(hwnd, WC_LISTVIEWW, L"",
                              LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
                              IDC_FR_LIST);
-            st->hP3Browse = Mk(hwnd, L"BUTTON", L"Browse...", BS_OWNERDRAW | WS_TABSTOP,
+            st->hP3Browse = Mk(hwnd, L"BUTTON", L(WizardBtnBrowse), BS_OWNERDRAW | WS_TABSTOP,
                                IDC_FR_BROWSE);
-            st->hP3Example = Mk(hwnd, L"BUTTON", L"Use the Overwatch example",
+            st->hP3Example = Mk(hwnd, L"BUTTON", L(WizardBtnUseExample),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_FR_EXAMPLE);
-            st->hP3Skip = Mk(hwnd, L"BUTTON", L"Skip", BS_OWNERDRAW | WS_TABSTOP,
+            st->hP3Skip = Mk(hwnd, L"BUTTON", L(WizardBtnSkip), BS_OWNERDRAW | WS_TABSTOP,
                              IDC_FR_SKIP);
             st->hP3Sel = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
 
@@ -939,14 +927,14 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             LVCOLUMNW col;
             ZeroMemory(&col, sizeof(col));
             col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-            wchar_t h0[] = L"PID";
-            col.pszText = h0; col.cx = 60; col.iSubItem = 0;
+            col.pszText = const_cast<LPWSTR>(L(PickerColumnPid));
+            col.cx = 60; col.iSubItem = 0;
             ListView_InsertColumn(st->hP3List, 0, &col);
-            wchar_t h1[] = L"Process";
-            col.pszText = h1; col.cx = 180; col.iSubItem = 1;
+            col.pszText = const_cast<LPWSTR>(L(PickerColumnProcess));
+            col.cx = 180; col.iSubItem = 1;
             ListView_InsertColumn(st->hP3List, 1, &col);
-            wchar_t h2[] = L"Window title";
-            col.pszText = h2; col.cx = 240; col.iSubItem = 2;
+            col.pszText = const_cast<LPWSTR>(L(PickerColumnTitle));
+            col.cx = 240; col.iSubItem = 2;
             ListView_InsertColumn(st->hP3List, 2, &col);
             // The header sends NM_CUSTOMDRAW to the LIST VIEW, never to this window, so a
             // handler here never ran and the header stayed light (visual gate round 6,
@@ -954,9 +942,9 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             theme::InstallDarkListHeader(st->hP3List);
 
             // ---- footer ----
-            st->hBack = Mk(hwnd, L"BUTTON", L"< Back", BS_OWNERDRAW | WS_TABSTOP,
+            st->hBack = Mk(hwnd, L"BUTTON", L(WizardBtnBack), BS_OWNERDRAW | WS_TABSTOP,
                            IDC_FR_BACK);
-            st->hNext = Mk(hwnd, L"BUTTON", L"Next >", BS_OWNERDRAW | WS_TABSTOP,
+            st->hNext = Mk(hwnd, L"BUTTON", L(WizardBtnNext), BS_OWNERDRAW | WS_TABSTOP,
                            IDC_FR_NEXT);
             ShowWindow(st->hBack, SW_SHOW);
             ShowWindow(st->hNext, SW_SHOW);
@@ -1202,7 +1190,7 @@ bool RunFirstRunWizard(HWND owner, Config& cfg, const Topology& topo) {
     if (x < work.left) x = work.left;
     if (y < work.top) y = work.top;
 
-    HWND hwnd = CreateWindowExW(0, kWizardClass, L"Game Optimizer - 1 of 3: What we found",
+    HWND hwnd = CreateWindowExW(0, kWizardClass, L(WizardTitlePage1),
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h,
                                 owner, nullptr, GetModuleHandleW(nullptr), &st);
     if (!hwnd) {

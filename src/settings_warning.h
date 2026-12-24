@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "engine.h"
+#include "lang.h"
 #include "settings_environment.h"
 
 namespace cd {
@@ -17,38 +18,20 @@ inline std::wstring FormatFullyParkedMaskWarning(const std::wstring& maskName,
                                                  bool amdVCacheDriverRunning,
                                                  bool amdVCachePresent) {
     const std::wstring prefix =
-        L"Warning: all " + std::to_wstring(processorCount) + L" processors in \"" +
-        maskName + L"\" are currently parked. ";
+        F(WarnParkedPrefixFmt, std::to_wstring(processorCount), maskName);
     // The agent (amd3dvcacheUser.exe) is the only component that actively steers the kernel driver.
     // The service (amd3dvcacheSvc) is a launcher only and cannot steer. Test the agent first.
     if (amdVCacheAgentRunning) {
-        return prefix +
-               L"The running AMD 3D V-Cache optimizer (amd3dvcacheUser.exe) is the likely cause. " +
-               AmdVCacheRunningEffectText() +
-               L" Stopping the AMD service also stops this agent, and takes effect immediately. "
-               L"Windows can accept assignments to that CCD and then ignore them.";
+        return prefix + L(WarnParkedAgentCause) + AmdVCacheRunningEffectText() +
+               L(WarnParkedAgentAfterEffect);
     }
     if (amdVCacheServiceRunning || amdVCacheDriverRunning) {
-        return prefix +
-               L"AMD's 3D V-Cache optimizer service or driver is running, but the part that "
-               L"actively steers (amd3dvcacheUser.exe) is not, so this is probably not coming "
-               L"from the optimizer. A BIOS option can park a CCD below the operating system. "
-               L"Look for a game-aware or adaptive CCD parking setting - not the CCD or SMT "
-               L"controls that disable a CCD at boot, which are a different feature. Windows can "
-               L"accept assignments to a parked CCD and then ignore them.";
+        return prefix + L(WarnParkedServiceCause);
     }
     if (amdVCachePresent) {
-        return prefix +
-               L"AMD's 3D V-Cache optimizer is installed, and neither its service nor its driver "
-               L"is running, so nothing on the Windows side explains this. A BIOS option can "
-               L"park a CCD below the operating system. Look for a game-aware or adaptive CCD "
-               L"parking setting - not the CCD or SMT controls that disable a CCD at boot, "
-               L"which are a different feature. Windows can accept assignments to a parked CCD "
-               L"and then ignore them.";
+        return prefix + L(WarnParkedPresentCause);
     }
-    return prefix +
-           L"Windows can accept an assignment to a fully parked mask and then ignore "
-           L"it - the process keeps running elsewhere.";
+    return prefix + L(WarnParkedGenericTail);
 }
 
 // THE BOX REFLECTS THE SERVICE START TYPE, NOT A RUNNING PROCESS, AND THAT DISTINCTION IS A
@@ -91,10 +74,13 @@ inline int VCacheRestoreDriverStart(int recordedOriginal) {
 // subset of the other, so while extreme mode is on the auto-pin rule cannot move anything
 // extreme mode has not already moved, and its threshold field is a control with no outcome.
 //
-// IT GREYS THE GROUP; IT NEVER CLEARS Profile::autoPin. The stored setting has to survive a
-// round trip through extreme mode being switched on and off again - a UI that silently
-// rewrites a saved preference because another box was ticked is a defect, not a
-// simplification. That is why this is a display predicate and nothing here writes.
+// TWO THINGS IT DELIBERATELY DOES NOT DO, both of which a later edit will be tempted to
+// "fix":
+//   * it never overrides an exclusion. Rule 3 honours an explicit heavy-list entry even
+//     when the name is excluded, because that entry is the user naming one process. A
+//     blanket sweep is not a user naming anything, so it does not inherit that override.
+//   * it does nothing at all when no profile is governing, and nothing when `heavyMask`
+//     is empty - a blanket sweep to "clear" is not a thing anybody asked for.
 //
 // Note what it does NOT claim: the engine still runs rule 4 first and still tags what it
 // picked AUTO (see Test_Z8). This is about the CONTROLS, not about the rule being switched
@@ -108,8 +94,7 @@ inline bool AutoPinControlsEnabled(bool extremeModeChecked) {
 // off - it is stored, untouched, and simply cannot add anything - and a greyed control whose
 // sentence still reports "Active - 3 apps moved" is two answers to one question.
 inline std::wstring AutoPinSupersededByExtremeText() {
-    return L"Extreme game mode already covers every background process, so auto-pin adds "
-           L"nothing.";
+    return L(StatusAutoPinSuperseded);
 }
 
 // ---- The two informative paragraphs, now behind an (i) icon ------------------------------
@@ -123,8 +108,7 @@ inline std::wstring AutoPinSupersededByExtremeText() {
 // wording, exactly as AmdVCacheActiveWarningText is pinned: a tooltip is invisible to every
 // other check in this project, so the string is the only thing that can be asserted on.
 inline std::wstring AutoPinInfoTipText() {
-    return L"While this game is in front, processes that stay above the threshold move to "
-           L"the background mask until the game exits. The list above tags them AUTO.";
+    return L(AutoPinInfoTip);
 }
 
 // The second sentence this paragraph used to carry - "It needs the background mask unparked:
@@ -150,9 +134,7 @@ inline std::wstring AutoPinInfoTipText() {
 // can be moved" would need that storage to change under the tooltip. The number lives on the
 // GPU Assignment tab, where the user is looking when they care about it.
 inline std::wstring ExtremeModeInfoTipText() {
-    return L"Not only the busy ones and not only the ones you named - everything except the "
-           L"game and the exclusion list. Background apps can also be moved to another GPU "
-           L"on the GPU Assignment tab.";
+    return L(ExtremeModeInfoTip);
 }
 
 // ---- "the AMD optimizer is running right now" -------------------------------------------
@@ -206,8 +188,7 @@ inline bool ShowAmdVCacheActiveWarning(bool agentRunningNow,
 // statement about the assignment this app makes being ignorable, not a claim about frames,
 // and it says would-not rather than will-be: it withholds a promise instead of making one.
 inline std::wstring AmdVCacheActiveWarningText() {
-    return L"Warning - AMD 3D V-Cache is active. Game would not be fully optimized. "
-           L"Please turn it off in Settings";
+    return L(AmdVCacheActiveWarning);
 }
 
 // Pure. The Settings page's blocked-process sentence. (That page's TAB now reads
@@ -231,9 +212,7 @@ inline std::wstring AmdVCacheActiveWarningText() {
 inline std::wstring FormatBlockedProcessesLine(const std::vector<std::wstring>& names,
                                                size_t maxNamed) {
     if (names.empty()) {
-        return L"Nothing Game Optimizer tried to move was refused. It runs unelevated on "
-               L"purpose; a process it is not allowed to move will be named here rather than "
-               L"skipped silently.";
+        return L(BlockedProcessesNone);
     }
 
     // Keyed on the lowercased basename, valued with the casing the engine reported, exactly
@@ -250,7 +229,7 @@ inline std::wstring FormatBlockedProcessesLine(const std::vector<std::wstring>& 
     // A process whose name could not be read still exists and still refused us. Counting it
     // as an app would be a lie; dropping it silently is the failure this whole function is
     // about, so it gets its own placeholder name.
-    if (unnamed > 0) byKey[L"\x7f"] = L"(name unreadable)";
+    if (unnamed > 0) byKey[L"\x7f"] = L(NameUnreadable);
 
     std::wstring list;
     size_t shownCount = 0;
@@ -262,11 +241,12 @@ inline std::wstring FormatBlockedProcessesLine(const std::vector<std::wstring>& 
         ++shownCount;
     }
     if (byKey.size() > shownCount)
-        list += L" and " + std::to_wstring(byKey.size() - shownCount) + L" more";
+        list += F(ListMoreFmt, std::to_wstring(byKey.size() - shownCount));
 
-    return L"Blocked (access denied), " + std::to_wstring(names.size()) + L" processes in " +
-           std::to_wstring(byKey.size()) + L" apps: " + list +
-           L". These are elevated or protected processes; no mask was applied to them.";
+    return F(BlockedProcessesLine,
+             std::to_wstring(static_cast<int>(names.size())),
+             std::to_wstring(static_cast<int>(byKey.size())),
+             list);
 }
 
 // ---- What EXTREME GAME MODE actually moved -----------------------------------------------
@@ -347,17 +327,17 @@ inline std::wstring FormatExtremeSweptLine(const std::vector<SweptExe>& exes,
                                            size_t maxListChars) {
     if (processCount == 0) return std::wstring();
     const std::wstring mask =
-        maskName.empty() ? std::wstring(L"the background mask") : maskName;
+        maskName.empty() ? std::wstring(L(BackgroundMaskFallback)) : maskName;
     // Defensive: a caller that hands in more refusals than requests would otherwise print a
     // sentence that cannot be true. Clamped rather than asserted - this is a status row.
     if (notApplied > processCount) notApplied = processCount;
     const std::wstring tail =
         notApplied == 0 ? std::wstring()
-                        : (L"; " + std::to_wstring(notApplied) + L" were not applied");
+                        : F(ExtremeSweptLineTail, std::to_wstring(static_cast<int>(notApplied)));
 
-    std::wstring head = L"Extreme game mode also requested " + mask + L" for " +
-                        std::to_wstring(processCount) +
-                        (processCount == 1 ? L" process" : L" processes");
+    std::wstring head = F(ExtremeSweptLineHead, mask,
+                          std::to_wstring(static_cast<int>(processCount))) +
+                        (processCount == 1 ? L(ExtremeProcessOne) : L(ExtremeProcessMany));
     // Every swept process was an executable the user had ALREADY named, so the grouping is
     // empty while the sweep is plainly working. Naming zero apps under a non-zero count would
     // read as a defect in this line rather than as the true statement it is.
@@ -366,12 +346,12 @@ inline std::wstring FormatExtremeSweptLine(const std::vector<SweptExe>& exes,
     // "12 processes; 4 were not applied, all of them apps you already listed above" attaches
     // "all of them" to the four REFUSALS, when what it qualifies is the twelve REQUESTS.
     if (exes.empty()) {
-        return head + L", all of them apps you already listed above" + tail + L".";
+        return head + L(ExtremeSweptAllListedAbove) + tail + L".";
     }
     // The colon introduces the APP LIST and nothing else. Nothing may be spliced between the
     // app count and that colon - see the header note above.
-    head += L" in " + std::to_wstring(exes.size()) +
-            (exes.size() == 1 ? L" app" : L" apps") + L": ";
+    head += F(exes.size() == 1 ? ExtremeInAppsOne : ExtremeInAppsMany,
+              std::to_wstring(static_cast<int>(exes.size())));
 
     std::wstring list;
     size_t shown = 0;
@@ -389,7 +369,8 @@ inline std::wstring FormatExtremeSweptLine(const std::vector<SweptExe>& exes,
     }
     if (exes.size() > shown) {
         const size_t rest = exes.size() - shown;
-        list += L" and " + std::to_wstring(rest) + (rest == 1 ? L" more app" : L" more apps");
+        list += F(rest == 1 ? ExtremeMoreAppsOne : ExtremeMoreAppsMany,
+                  std::to_wstring(rest));
     }
     // head : list ; refusals .  - the refusal clause closes the sentence and introduces
     // nothing. `tail` is empty when nothing was refused, so there is no dangling separator.

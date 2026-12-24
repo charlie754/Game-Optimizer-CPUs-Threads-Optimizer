@@ -4,21 +4,22 @@
 #include <string>
 
 #include "engine.h"
+#include "lang.h"
 #include "suspender.h"
 
 namespace cd {
 
 inline const wchar_t* TrayAppPauseText(bool appPaused) {
-    return appPaused ? L"&Resume Game Optimizer" : L"&Pause Game Optimizer";
+    return appPaused ? L(TrayResume) : L(TrayPause);
 }
 
 // A game in front is never offered for pausing, even when the engine reports a target for
 // it: inFront is checked before pid (Council round 18i, 2026-12-10).
 inline std::wstring TrayPauseRowText(const PausableGameInfo& g) {
-    if (g.paused) return L"Resume " + g.exeName;
-    if (g.inFront) return L"Pause " + g.exeName + L" - switch to another window first";
-    if (g.pid != 0) return L"Pause " + g.exeName + L" (minimize + suspend)";
-    return L"Pause " + g.exeName + L" - no safe process to pause right now";
+    if (g.paused) return F(BgPauseResumeGame, g.exeName);
+    if (g.inFront) return F(BgPausePauseGameSwitch, g.exeName);
+    if (g.pid != 0) return F(BgPausePauseGameMinSuspend, g.exeName);
+    return F(BgPausePauseGameNoProcess, g.exeName);
 }
 
 inline bool TrayPauseRowEnabled(const PausableGameInfo& g) {
@@ -33,31 +34,27 @@ inline std::wstring TrayNoticeRowText(const std::wstring& notice) {
 inline std::wstring BuildPauseNotice(const std::wstring& exeName, SuspendResult result,
                                      DWORD lastError = 0) {
     if (result == SuspendResult::AccessDenied) {
-        return L"Can't pause " + exeName +
-               L": access denied (it may run as administrator or be protected).";
+        return F(BgPauseCannotPauseAccessDenied, exeName);
     }
     if (result == SuspendResult::JournalFailed) {
-        return L"Did not pause " + exeName +
-               L": the crash-safety record could not be written.";
+        return F(BgPauseDidNotPauseJournalFailed, exeName);
     }
     if (result == SuspendResult::MinimizeFailed) {
-        return L"Did not pause " + exeName + L": its window could not be minimized.";
+        return F(BgPauseDidNotPauseMinimizeFailed, exeName);
     }
     if (result == SuspendResult::OpenFailed) {
-        return L"Could not pause " + exeName + L": opening the process failed with Win32 error " +
-               std::to_wstring(lastError) + L".";
+        return F(BgPauseCouldNotPauseOpenFailed, exeName, std::to_wstring(lastError));
     }
-    return L"Could not pause " + exeName + L": " + SuspendResultName(result) + L".";
+    return F(BgPauseCouldNotPauseGeneric, exeName) + L": " + SuspendResultName(result) + L".";
 }
 
 inline std::wstring BuildResumeFailureNotice(const std::wstring& exeName,
                                              SuspendResult result) {
-    return L"Could not resume " + exeName + L" (" + SuspendResultName(result) +
-           L"): retry from the tray or end the game.";
+    return F(BgPauseCouldNotResumeGeneric, exeName, SuspendResultName(result));
 }
 
 inline const wchar_t* BgPauseCheckboxText() {
-    return L"Pause and minimize this game while another game is in front";
+    return L(BgPauseCheckbox);
 }
 
 // The two "On hold" readings say what is KEPT, because that is what the user is wondering
@@ -70,13 +67,11 @@ inline const wchar_t* BgPauseCheckboxText() {
 // (the [M] derivation above FormatExtremeStatus in settings.cpp). Test BE3b holds both texts to
 // 116 characters with a 30-character exe name: 128 less a word-wrap allowance.
 inline std::wstring AutoPinOnHoldText(const std::wstring& game) {
-    return L"On hold - " + game + L" is not in front, so no new apps are tagged AUTO. "
-           L"Tagged ones stay put.";
+    return F(BgPauseAutoPinOnHoldNotFront, game);
 }
 
 inline std::wstring AutoPinGamePausedText(const std::wstring& game) {
-    return L"On hold - " + game + L" is paused by Game Optimizer. Its CPU sets and AUTO apps "
-           L"are kept.";
+    return F(BgPauseAutoPinGamePaused, game);
 }
 
 inline bool ProfileGamePausedByOptimizer(const EngineStatus& s,
@@ -93,28 +88,23 @@ inline bool ProfileGamePausedByOptimizer(const EngineStatus& s,
 // gates new auto-pin admissions (rule 4) - and Settings itself is in front whenever the user
 // reads this pill. The auto-pin status line says "On hold", because for rule 4 it is true.
 inline const wchar_t* GoverningPillText(bool gamePaused) {
-    return gamePaused ? L"PAUSED" : L"NOW";
+    return gamePaused ? L(BgPauseGoverningPillPaused) : L(BgPauseGoverningPillNow);
 }
 
 inline const wchar_t* BgPauseWarningText() {
-    return L"Automatic pause needs \"Pause other games\" ticked on the game in front; the tray can "
-           L"pause it while it is not in front. Best for single-player games. Do not enable on online multiplayer or anti-cheat-"
-           L"protected games: suspending can trigger disconnects or anti-cheat kicks. Audio may "
-           L"loop briefly on some engines; save before alt-tabbing. If Game Optimizer crashes or is ended from "
-           L"Task Manager while a game is paused, that game stays frozen until Game Optimizer starts "
-           L"again.";
+    return L(BgPauseWarningTextId);
 }
 
 inline const wchar_t* PauseOthersCheckboxText() {
-    return L"Pause other games while this one is in front";
+    return L(BgPausePauseOthersCheckbox);
 }
 
 inline const wchar_t* SuspendedColumnText(bool pausedByUs, const ThreadSuspendState& s) {
-    if (pausedByUs) return L"Yes (by Game Optimizer)";
-    if (!s.ok) return L"unknown";
+    if (pausedByUs) return L(BgPauseSuspendedYesUs);
+    if (!s.ok) return L(BgPauseSuspendedUnknown);
     if (s.ok && s.threads > 0 && s.suspendedThreads * 2 > s.threads)
-        return L"Yes (external)";
-    return L"No";
+        return L(BgPauseSuspendedYesExternal);
+    return L(BgPauseSuspendedNo);
 }
 
 }  // namespace cd

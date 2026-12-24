@@ -26,6 +26,7 @@
 
 #include "ui.h"
 #include "bgpause_text.h"
+#include "lang.h"
 #include "util.h"
 #include "applier.h"
 #include "config.h"
@@ -219,16 +220,7 @@ bool FocusInputBoxAt(HWND edit, const RECT& box, LPARAM lp) {
     return true;
 }
 
-// THE SEARCH BOX'S PLACEHOLDER (Council round 2, 2026-12-06). The search EDIT now sits inside
-// a painted input box, so the spot the placeholder goes is the EDIT's own and the parent cannot
-// paint there. The old route did, from an unclipped GetDCEx after EndPaint, and filled the
-// whole box with inputBg - over whatever had been typed. The EDIT draws it itself instead,
-// after its own paint, only while it is empty and unfocused, so it never sits behind a caret.
-// The focus change repaints the EDIT so the placeholder comes and goes with the caret. It is
-// drawn in the EDIT's OWN font (Council round 3): the EDIT is sized to that font's height, so
-// a taller face would be clipped, and it starts exactly where typed text will.
 constexpr UINT_PTR kSearchSubclassId = 4;
-constexpr wchar_t kSearchPlaceholder[] = L"Search games...";
 
 void DrawSearchPlaceholder(HWND h, HDC dc) {
     RECT rc;
@@ -241,7 +233,7 @@ void DrawSearchPlaceholder(HWND h, HDC dc) {
     const HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     const COLORREF oldColour = SetTextColor(dc, theme::P().textDim);
-    ::DrawTextW(dc, kSearchPlaceholder, -1, &rc,
+    ::DrawTextW(dc, L(PickerSearchPlaceholder), -1, &rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SetTextColor(dc, oldColour);
     SetBkMode(dc, oldMode);
@@ -498,8 +490,8 @@ void PickerFill(PickerState* st, DWORD keepPid) {
     wchar_t hint[160];
     wsprintfW(hint,
               st->haveCpu
-                  ? L"%d of %d processes shown, busiest first. CPU%% is machine-wide."
-                  : L"%d of %d processes shown. CPU%% appears after the first refresh.",
+                  ? L(PickerHintWithCpu)
+                  : L(PickerHintNoCpu),
               static_cast<int>(st->shown.size()), static_cast<int>(st->all.size()));
     SetWindowTextW(st->hHint, hint);
 }
@@ -691,7 +683,7 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // window uses. Everything inside is painted below.
             theme::ApplyDarkFrame(hwnd);
 
-            st->hFilterLabel = Mk(hwnd, L"STATIC", L"Filter:", SS_LEFT, -1);
+            st->hFilterLabel = Mk(hwnd, L"STATIC", L(PickerFilterLabel), SS_LEFT, -1);
             // No WS_EX_CLIENTEDGE on either of these: that edge is drawn by the theme engine
             // in the OS light/dark preference and no documented call recolours it, so it left
             // a pale rectangle around a dark control. PickerFrameChild draws ours instead.
@@ -705,8 +697,8 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // be both - the same trade the Settings window's OK button makes. Enter still
             // reaches IDOK: IsDialogMessageW falls back to it when the window reports no
             // default id, and RunModalLoop calls IsDialogMessageW on every message.
-            st->hOk = Mk(hwnd, L"BUTTON", L"Select", BS_OWNERDRAW | WS_TABSTOP, IDOK);
-            st->hCancel = Mk(hwnd, L"BUTTON", L"Cancel", BS_OWNERDRAW | WS_TABSTOP,
+            st->hOk = Mk(hwnd, L"BUTTON", L(PickerButtonSelect), BS_OWNERDRAW | WS_TABSTOP, IDOK);
+            st->hCancel = Mk(hwnd, L"BUTTON", L(PickerButtonCancel), BS_OWNERDRAW | WS_TABSTOP,
                              IDCANCEL);
 
             ListView_SetExtendedListViewStyle(st->hList,
@@ -724,19 +716,19 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // report-mode list view is always left-aligned whatever is asked for - which is
             // why CPU% is column 2 and not column 0.
             col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM | LVCF_FMT;
-            wchar_t h0[] = L"PID";
+            LPWSTR h0 = const_cast<LPWSTR>(L(PickerColumnPid));
             col.pszText = h0; col.cx = 60; col.iSubItem = PK_COL_PID;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_PID, &col);
-            wchar_t h1[] = L"Process";
+            LPWSTR h1 = const_cast<LPWSTR>(L(PickerColumnProcess));
             col.pszText = h1; col.cx = 180; col.iSubItem = PK_COL_NAME;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_NAME, &col);
-            wchar_t hc[] = L"CPU";
+            LPWSTR hc = const_cast<LPWSTR>(L(PickerColumnCpu));
             col.pszText = hc; col.cx = 64; col.iSubItem = PK_COL_CPU;
             col.fmt = LVCFMT_RIGHT;
             ListView_InsertColumn(st->hList, PK_COL_CPU, &col);
-            wchar_t h2[] = L"Window title";
+            LPWSTR h2 = const_cast<LPWSTR>(L(PickerColumnTitle));
             col.pszText = h2; col.cx = 260; col.iSubItem = PK_COL_TITLE;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_TITLE, &col);
@@ -907,6 +899,7 @@ enum : int {
     IDC_MAPMASK, IDC_MAPRESET, IDC_MAP,
     IDC_STARTUP, IDC_POLL, IDC_NOTIFY,
     IDC_INSPECT,
+    IDC_LANGUAGE,
     IDC_APPLY
 };
 
@@ -1307,6 +1300,7 @@ struct SettingsState {
     // core map - exactly one of the two is ever non-null.
     HWND hGpuHdr = nullptr, hGpuPanel = nullptr, hGpuFail = nullptr;
     HWND hGenHdr = nullptr, hStartup = nullptr, hNotify = nullptr;
+    HWND hLanguage = nullptr, hLanguageCombo = nullptr;
     // The checkbox carries no description paragraph - the operator removed it. Its caption
     // says what it does; the removed text repeated that and added driver detail that misled.
     HWND hVCacheManage = nullptr, hVCacheRestore = nullptr;
@@ -1697,25 +1691,22 @@ LRESULT CALLBACK SettingsMsgHook(int code, WPARAM wp, LPARAM lp) {
 std::wstring ConfidenceSentence(const Topology& t) {
     switch (t.confidence) {
         case Confidence::High:
-            return L"Detection confidence: High - the cache domains are clearly "
-                   L"distinguishable, so the derived masks should be correct as they stand.";
+            return L(SettingsConfHigh);
         case Confidence::Medium:
-            return L"Detection confidence: MEDIUM. The cache domains report the same L3 "
-                   L"size, so which one is \"CCD0\" is a guess, not a measurement. Check the "
-                   L"map below and edit it if the wrong cores are selected.";
+            return L(SettingsConfMedium);
         default:
-            return L"Detection confidence: NONE. Only one cache domain was found, so there "
-                   L"is no CCD split for this tool to use. Only the SMT masks will change "
-                   L"anything on this machine.";
+            return L(SettingsConfNone);
     }
 }
 
 std::wstring TopologyBlock(const Topology& t) {
     std::wstring s = t.summary;
     if (s.empty()) {
-        s = std::wstring(L"Topology: ") + KindName(t.kind) + L", " +
-            std::to_wstring(t.domains.size()) + L" cache domain(s), " +
-            std::to_wstring(t.totalLogicalProcessors) + L" logical processors.";
+        wchar_t buf[512];
+        swprintf_s(buf, L(SettingsTopologyFormat), KindName(t.kind),
+                   static_cast<int>(t.domains.size()),
+                   static_cast<int>(t.totalLogicalProcessors));
+        s = buf;
     }
     s += L"\r\n";
     s += ConfidenceSentence(t);
@@ -1764,7 +1755,7 @@ void FillMaskCombo(HWND combo, const Config& c, const std::wstring& select,
     }
     if (withAddEntry) {
         const LRESULT item = SendMessageW(combo, CB_ADDSTRING, 0,
-                                          reinterpret_cast<LPARAM>(kAddMaskEntryCaption));
+                                          reinterpret_cast<LPARAM>(AddMaskEntryCaption().c_str()));
         if (item >= 0)
             SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(item), kMaskItemAdd);
     }
@@ -2418,7 +2409,7 @@ bool GameOwnsForeground(const EngineStatus& s) {
 // third answer, "a detected game", for the All Games profile; nothing can produce it now.
 std::wstring AutoPinGameLabel(const Profile& p) {
     const std::wstring g = BaseName(Trim(p.game));
-    return g.empty() ? std::wstring(L"the game") : g;
+    return g.empty() ? std::wstring(L(StatusAutoPinGameFallback)) : g;
 }
 
 // The mask the rule moves processes ONTO. Read from the combo so it tracks the editor, with
@@ -2429,7 +2420,7 @@ std::wstring AutoPinTargetMask(const SettingsState* st, const Profile& p) {
     // action's caption into the sentence as though it were a mask.
     std::wstring m = SelectedMaskName(st->hHeavyMask);
     if (m.empty()) m = p.heavyMask;
-    return m.empty() ? std::wstring(L"the background mask") : m;
+    return m.empty() ? std::wstring(L(StatusAutoPinMaskFallback)) : m;
 }
 
 // ---------------------------------------------------------------------------
@@ -2525,8 +2516,10 @@ bool SyncAutoPinRows(SettingsState* st) {
                 kinds.push_back(kHeavyRowAuto);
             }
             if (haveMore) {
-                rows.push_back(L"+" + std::to_wstring(total - kAutoRowsShown) +
-                               L" more auto-pinned");
+                wchar_t mbuf[128];
+                swprintf_s(mbuf, L(MoreAutoPinnedFmt),
+                           static_cast<int>(total - kAutoRowsShown));
+                rows.push_back(mbuf);
                 kinds.push_back(kHeavyRowMore);
             }
 
@@ -2547,8 +2540,10 @@ bool SyncAutoPinRows(SettingsState* st) {
                 kinds.push_back(kHeavyRowExtreme);
             }
             if (swept.size() > sweptShown) {
-                rows.push_back(L"+" + std::to_wstring(swept.size() - sweptShown) +
-                               L" more swept by extreme mode");
+                wchar_t mbuf[128];
+                swprintf_s(mbuf, L(MoreSweptFmt),
+                           static_cast<int>(swept.size() - sweptShown));
+                rows.push_back(mbuf);
                 kinds.push_back(kHeavyRowMore);
             }
         }
@@ -2638,18 +2633,17 @@ bool RefreshAutoPinStatus(SettingsState* st) {
             line = AutoPinSupersededByExtremeText();
         } else if (!IsChecked(st->hAutoPin)) {
             want = AutoPinState::Off;
-            line = L"Auto-pin is off for this profile, so nothing is moved automatically.";
+            line = L(StatusAutoPinOff);
         } else if (!IsChecked(st->hEnabled)) {
             want = AutoPinState::Waiting;
-            line = L"Waiting - this profile is turned off, so the rule never runs.";
+            line = L(StatusAutoPinProfileOff);
         } else if (Trim(p.game).empty()) {
             want = AutoPinState::Waiting;
-            line = L"Waiting - no game executable is set for this profile, so the rule can "
-                   L"never match anything.";
+            line = L(StatusAutoPinNoGame);
         } else {
             if (s.paused) {
                 want = AutoPinState::Paused;
-                line = L"Paused - Game Optimizer is paused, so no masks are being applied.";
+                line = L(StatusAutoPinAppPaused);
             } else if (StatusDescribesProfile(s, p)) {
                 if (GameOwnsForeground(s)) {
                     want = AutoPinState::Active;
@@ -2658,15 +2652,18 @@ bool RefreshAutoPinStatus(SettingsState* st) {
                     // of what happened, and the operator's complaint was that the window only
                     // ever offered the first. The rows carry the names; this carries the
                     // number and teaches the tag those rows are marked with.
+                    const std::wstring targetMask = AutoPinTargetMask(st, p);
+                    wchar_t abuf[512];
                     if (st->autoTotal > 0) {
-                        line = L"Active - " + std::to_wstring(st->autoTotal) +
-                               L" app" + (st->autoTotal == 1 ? L"" : L"s") + L" above " +
-                               pctText + L"% moved to " + AutoPinTargetMask(st, p) +
-                               L", tagged AUTO above.";
+                        const wchar_t* appWord = st->autoTotal == 1
+                            ? L(StatusAppSingular) : L(StatusAppPlural);
+                        swprintf_s(abuf, L(StatusAutoPinActiveCountFmt), st->autoTotal,
+                                   appWord, pct, targetMask.c_str());
                     } else {
-                        line = L"Active - processes above " + pctText +
-                               L"% are being moved to " + AutoPinTargetMask(st, p) + L".";
+                        swprintf_s(abuf, L(StatusAutoPinActiveMovingFmt), pct,
+                                   targetMask.c_str());
                     }
+                    line = abuf;
                 } else {
                     want = AutoPinState::Paused;
                     line = keptPaused ? AutoPinGamePausedText(game) : AutoPinOnHoldText(game);
@@ -2675,12 +2672,10 @@ bool RefreshAutoPinStatus(SettingsState* st) {
                 // Rule 1: the FIRST enabled profile whose game is live wins, so a different
                 // winner means this rule cannot fire even if its own game is running too.
                 want = AutoPinState::Waiting;
-                line = L"Waiting - \"" + s.profileName +
-                       L"\" is the profile Game Optimizer matched, so this rule is not the "
-                       L"one running.";
+                line = F(StatusAutoPinAnotherProfile, s.profileName);
             } else {
                 want = AutoPinState::Waiting;
-                line = L"Waiting - this rule only runs while " + game + L" is running.";
+                line = F(StatusAutoPinWaitingForGame, game);
             }
         }
     }
@@ -2991,6 +2986,7 @@ void StoreGeneralToWork(SettingsState* st) {
     st->work.notifications = IsChecked(st->hNotify);
     st->work.showVCacheWarning = IsChecked(st->hVCacheWarn);
     st->work.setCudaGpu = IsChecked(st->hCudaGpu);
+    st->work.language = static_cast<int>(CurrentLanguage());
     int v = 0;
     if (ParseIntW(Trim(GetText(st->hPoll)), v)) st->work.pollMs = v;
 }
@@ -3102,10 +3098,8 @@ void OnVCacheManageToggle(SettingsState* st, HWND hwnd) {
             LogLine(L"[settings] AMD V-Cache start/stop approval declined");
         } else {
             LogLine(L"[settings] AMD V-Cache start/stop failed, error=%lu", error);
-            MessageBoxW(hwnd,
-                        L"The AMD 3D V-Cache optimizer change did not complete. The current "
-                        L"state is shown here; see the log for details.",
-                        L"Game Optimizer", MB_OK | MB_ICONWARNING);
+            MessageBoxW(hwnd, L(MsgVCacheChangeIncomplete), L"Game Optimizer",
+                        MB_OK | MB_ICONWARNING);
         }
         // Set the box from reality on both ERROR_CANCELLED and other failures
         SetChecked(st->hVCacheManage, cd::VCacheStopBoxChecked(ReadServiceStartValue(L"amd3dvcacheSvc")));
@@ -3211,8 +3205,6 @@ std::wstring MaskParkedWarning(const SettingsState* st, const std::wstring& mask
     }
     if (total == 0 || parked == 0) return std::wstring();
 
-    const std::wstring n = std::to_wstring(total);
-    const std::wstring p = std::to_wstring(parked);
     if (parked == total) {
         return FormatFullyParkedMaskWarning(maskName, total,
                                             st->env.amdVCacheAgentRunning,
@@ -3222,8 +3214,9 @@ std::wstring MaskParkedWarning(const SettingsState* st, const std::wstring& mask
                                                 st->env.amdVCacheDriverPresent);
     }
     if (parked * 2 > total) {
-        return p + L" of " + n + L" processors in \"" + maskName +
-               L"\" are currently parked - Windows may ignore this assignment.";
+        wchar_t buf[768];
+        swprintf_s(buf, L(MaskParkedMajorityFmt), parked, total, maskName.c_str());
+        return buf;
     }
     return std::wstring();
 }
@@ -3301,9 +3294,8 @@ bool RefreshBlockedLine(SettingsState* st) {
     // Id. It deliberately does not re-detect on its own, so this is the only place the user
     // finds out that the stored ids stopped describing this machine.
     if (s.staleTopology) {
-        line += L"\r\nA CPU Set assignment was refused as INVALID, which means the stored "
-                L"CPU Set Ids no longer match this machine. Reset the masks to detected, or "
-                L"restart Game Optimizer, so the topology is read again.";
+        line += L"\r\n";
+        line += L(MsgSetIdsMismatch);
     }
     SetWindowTextW(st->hBlocked, line.c_str());
 
@@ -4066,7 +4058,8 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 // pause removes no CPU set, so the mask is being kept for the resume rather than
                 // used "now". Presentation only; the readback itself is unchanged.
                 const std::wstring stageLabel =
-                    (st->selectedGamePaused ? L"Kept: " : L"Now: ") + st->targetStageText;
+                    (st->selectedGamePaused ? L(StatusKeptPrefix) : L(StatusNowPrefix)) +
+                    st->targetStageText;
                 // THE SKIP IS MEASURED ON THE TEXT ACTUALLY DRAWN, and a long custom mask name
                 // is cut with an ellipsis, never hidden (Council round 1). The label is skipped
                 // only when the column cannot hold the shorter of the whole measured label and
@@ -4178,7 +4171,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 // The unit is parent-drawn rather than a fourth STATIC: it never changes and
                 // a control that only ever says "% CPU" is a control to keep in step for
                 // nothing. It dims with the rule, exactly as hPctLbl does.
-                Say(x, iy + (ROW - LH) / 2, x + w3, iy + (ROW - LH) / 2 + LH, L"% CPU",
+                Say(x, iy + (ROW - LH) / 2, x + w3, iy + (ROW - LH) / 2 + LH, L(LblCpuPercent),
                     theme::Font::UiSmall,
                     AutoPinLabelsAreDim(st) ? pal.textDim : pal.textSecondary, kL);
             }
@@ -4311,17 +4304,17 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         {
             const RECT& r = g.stat[0];
             Say(r.left + PAD, r.top + PAD, r.right - PAD, r.top + PAD + LH,
-                L"Logical processors", theme::Font::UiSmall, pal.textSecondary, kL);
+                L(StatLogicalProcessors), theme::Font::UiSmall, pal.textSecondary, kL);
             Say(r.left + PAD, r.top + PAD + LH, r.right - PAD, r.bottom - PAD - LH,
                 std::to_wstring(st->topo->totalLogicalProcessors),
                 theme::Font::MonoDisplay, pal.textPrimary, kBig);
             Say(r.left + PAD, r.bottom - PAD - LH, r.right - PAD, r.bottom - PAD,
-                L"on this machine", theme::Font::UiSmall, pal.textDim, kL);
+                L(StatOnThisMachine), theme::Font::UiSmall, pal.textDim, kL);
         }
         {
             const RECT& r = g.stat[1];
             Say(r.left + PAD, r.top + PAD, r.right - PAD, r.top + PAD + LH,
-                L"Cache domains", theme::Font::UiSmall, pal.textSecondary, kL);
+                L(StatCacheDomains), theme::Font::UiSmall, pal.textSecondary, kL);
             Say(r.left + PAD, r.top + PAD + LH, r.right - PAD, r.bottom - PAD - LH,
                 std::to_wstring(static_cast<unsigned long long>(st->topo->domains.size())),
                 theme::Font::MonoDisplay, pal.good, kBig);
@@ -4358,7 +4351,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
                 capR = p.rc.left - GT;
             }
             Say(r.left + PAD, capTop, capR, capBot,
-                L"In this mask", theme::Font::UiSmall, pal.textSecondary, kL);
+                L(LblInThisMask), theme::Font::UiSmall, pal.textSecondary, kL);
 
             // Band 2: everything BELOW the caption band, inset by the card padding, is the
             // gauge's. Take the largest square that fits there and centre it. DrawRingGauge
@@ -4398,7 +4391,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         iy += topoH + GT;
         // The topology signature is the string a stale-id report is judged against, so it
         // is shown verbatim and in mono rather than paraphrased.
-        Say(ix, iy, ix + iw, iy + LH, L"Signature  " + st->topo->signature,
+        Say(ix, iy, ix + iw, iy + LH, L(LblSignaturePrefix) + st->topo->signature,
             theme::Font::MonoSmall, pal.textDim, kL);
         iy += LH + GT;
         Put(st->hMapMaskLbl, ix, iy + (ROW - LH) / 2, LBL, LH);
@@ -4491,7 +4484,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         if (showEffect) envH += GT + effectH;
         RECT envCard = AddCard(y, envH, x0, W);
         ix = envCard.left + PAD; iy = envCard.top + PAD; iw = W - 2 * PAD;
-        Say(ix, iy, ix + iw, iy + HH, L"Environment",
+        Say(ix, iy, ix + iw, iy + HH, L(SectionEnvironment),
             theme::Font::UiHeading, pal.textPrimary, kL);
         iy += HH + GT;
         Put(st->hGameModeStatus, ix, iy + (ROW - LH) / 2, iw, LH);
@@ -4512,7 +4505,7 @@ void LayoutPage(SettingsState* st, HWND hwnd, Geom& g, PosBatch* put, HDC measur
         RECT c2 = AddCard(y, 2 * PAD + headRow + GT + blockedH, x0, W);
         ix = c2.left + PAD; iy = c2.top + PAD; iw = W - 2 * PAD;
         const int insW = theme::Dp(160, dpi);
-        Say(ix, iy, ix + iw - insW - GT, iy + headRow, L"Processes",
+        Say(ix, iy, ix + iw - insW - GT, iy + headRow, L(SectionProcesses),
             theme::Font::UiHeading, pal.textPrimary, kL);
         Put(st->hInspect, ix + iw - insW, iy, insW, BH);
         iy += headRow + GT;
@@ -4880,12 +4873,12 @@ BOOL DrawHeavyItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
             const AutoApplySummary& summary = ai->second;
             if (summary.accessDenied > 0) {
                 pillText = summary.applied == 0 && summary.failed == 0
-                               ? L"ACCESS DENIED"
-                               : L"SOME DENIED";
+                               ? L(PillAccessDenied)
+                               : L(PillSomeDenied);
                 pillBg = pal.danger;
                 failed = true;
             } else if (summary.failed > 0) {
-                pillText = summary.applied == 0 ? L"AUTO FAILED" : L"SOME FAILED";
+                pillText = summary.applied == 0 ? L(PillAutoFailed) : L(PillSomeFailed);
                 pillBg = pal.danger;
                 failed = true;
             }
@@ -4898,7 +4891,7 @@ BOOL DrawHeavyItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
         // Failure is the important claim. If the full phrase would disappear at the
         // existing name-width floor, keep the reason visible in a shorter form instead.
         if (failed && t.right - pw <= t.left + theme::Dp(56, dpi)) {
-            pillText = ai->second.accessDenied > 0 ? L"DENIED" : L"FAILED";
+            pillText = ai->second.accessDenied > 0 ? L(PillDenied) : L(PillFailed);
             pillTextSize = theme::MeasureText(
                 di->hDC, pillText, theme::Font::UiSmall, dpi);
             pw = pillTextSize.cx + pillHorizontalPadding;
@@ -4935,7 +4928,7 @@ BOOL DrawHeavyItem(SettingsState* st, const DRAWITEMSTRUCT* di) {
     // blanket sweep chose nothing about this row in particular. It is drawn in the same place
     // and the same shape as AUTO so the column still lines up.
     if (origin == kHeavyRowExtreme) {
-        const std::wstring pillText = L"SWEPT";
+        const std::wstring pillText = L(PillSwept);
         const SIZE pillTextSize =
             theme::MeasureText(di->hDC, pillText, theme::Font::UiSmall, dpi);
         const int pw = pillTextSize.cx + theme::Dp(20, dpi);
@@ -5164,6 +5157,7 @@ void PageControls(SettingsState* st, int page, HWND* out, int& n) {
     HWND coremap[]  = { st->hMapHdr, st->hTopoText, st->hMapMaskLbl, st->hMapMask,
                         st->hMapReset, st->hMapAdd, st->hMapRemove, st->hMap, st->hMapFail };
     HWND general[]  = { st->hGenHdr, st->hStartup, st->hNotify,
+                        st->hLanguage, st->hLanguageCombo,
                         st->hVCacheManage, st->hVCacheWarn, st->hCudaGpu, st->hPollLbl, st->hPoll,
                         st->hGameModeStatus, st->hVCacheStatus, st->hVCacheRestoreHint,
                         st->hVCacheEffect,
@@ -5377,7 +5371,7 @@ void ApplyChanges(SettingsState* st, HWND hwnd) {
     st->work = *st->out;
 
     if (!repairs.empty()) {
-        std::wstring m = L"Some settings were repaired before saving:\r\n\r\n";
+        std::wstring m = L(MsgConfigRepairedFmt);
         for (size_t i = 0; i < repairs.size(); ++i) m += L"  \x2022 " + repairs[i] + L"\r\n";
         MessageBoxW(hwnd, m.c_str(), L"Game Optimizer", MB_OK | MB_ICONINFORMATION);
     }
@@ -5386,7 +5380,7 @@ void ApplyChanges(SettingsState* st, HWND hwnd) {
 
     std::wstring err;
     if (!SaveConfig(GetConfigPath(), *st->out, &err)) {
-        std::wstring m = L"The configuration could not be saved.\r\n\r\n" + err;
+        std::wstring m = std::wstring(L(MsgConfigSaveFailedFmt)) + err;
         MessageBoxW(hwnd, m.c_str(), L"Game Optimizer", MB_OK | MB_ICONWARNING);
     }
 
@@ -5426,8 +5420,8 @@ void ClearProfileFilter(SettingsState* st) {
 void OnProfileButton(SettingsState* st, HWND hwnd, int id) {
     switch (id) {
         case IDC_ADD: {
-            std::wstring name = L"New profile";
-            if (!PromptName(hwnd, L"Name for the new profile:", name)) return;
+            std::wstring name = L(DlgNewProfileDefault);
+            if (!PromptName(hwnd, L(DlgNewProfileName), name)) return;
             if (name.empty()) return;
             StoreUiToProfile(st);
             Profile p;
@@ -5448,7 +5442,7 @@ void OnProfileButton(SettingsState* st, HWND hwnd, int id) {
             if (st->selProfile < 0) return;
             StoreUiToProfile(st);
             Profile p = st->work.profiles[static_cast<size_t>(st->selProfile)];
-            p.name += L" copy";
+            p.name += L(DlgCopySuffix);
             // A copy stays DISABLED, unlike a fresh profile: two enabled profiles naming the
             // same game is a conflict the user did not ask for, and only the first would ever
             // match. This is not the "default to enabled" rule being reversed - it is a copy,
@@ -5463,9 +5457,10 @@ void OnProfileButton(SettingsState* st, HWND hwnd, int id) {
         }
         case IDC_REMOVE: {
             if (st->selProfile < 0) return;
-            std::wstring m = L"Remove the profile \"" +
-                             st->work.profiles[static_cast<size_t>(st->selProfile)].name +
-                             L"\"?";
+            wchar_t mbuf[512];
+            swprintf_s(mbuf, L(DlgProfileRemoveAskFmt),
+                       st->work.profiles[static_cast<size_t>(st->selProfile)].name.c_str());
+            std::wstring m = mbuf;
             if (MessageBoxW(hwnd, m.c_str(), L"Game Optimizer",
                             MB_YESNO | MB_ICONQUESTION) != IDYES) return;
             st->work.profiles.erase(st->work.profiles.begin() + st->selProfile);
@@ -5478,7 +5473,7 @@ void OnProfileButton(SettingsState* st, HWND hwnd, int id) {
         case IDC_RENAME: {
             if (st->selProfile < 0) return;
             std::wstring name = st->work.profiles[static_cast<size_t>(st->selProfile)].name;
-            if (!PromptName(hwnd, L"New name for this profile:", name)) return;
+            if (!PromptName(hwnd, L(DlgRenameProfileName), name)) return;
             if (name.empty()) return;
             st->work.profiles[static_cast<size_t>(st->selProfile)].name = name;
             RefreshProfileList(st);
@@ -5498,10 +5493,7 @@ void OnResetMask(SettingsState* st, HWND hwnd) {
         if (IEquals(derived[i].name, name)) { src = &derived[i]; break; }
     }
     if (!src) {
-        MessageBoxW(hwnd,
-                    L"This mask is not one of the masks derived for this machine, so there "
-                    L"is nothing detected to reset it to.",
-                    L"Game Optimizer", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(hwnd, L(DlgMaskNotDerived), L"Game Optimizer", MB_OK | MB_ICONINFORMATION);
         return;
     }
     Mask* dst = st->work.FindMask(name);
@@ -5544,14 +5536,11 @@ void RefillMaskCombos(SettingsState* st, const std::wstring& mapSelect) {
 std::wstring PromptAndCreateMask(SettingsState* st, HWND hwnd, const std::wstring& copyFrom) {
     const Mask* src = st->work.FindMask(copyFrom);
     if (!src) {
-        MessageBoxW(hwnd,
-                    L"Choose the mask to copy first. A new mask starts as a copy of the mask "
-                    L"being edited.",
-                    L"Game Optimizer", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(hwnd, L(DlgMaskCopyFirst), L"Game Optimizer", MB_OK | MB_ICONINFORMATION);
         return std::wstring();
     }
     std::wstring raw;
-    if (!PromptName(hwnd, L"Name for the new mask:", raw)) return std::wstring();
+    if (!PromptName(hwnd, L(DlgNewMaskName), raw)) return std::wstring();
 
     // std::wstring rather than the const wchar_t* this used to be, because one of the branches
     // below has to SPLICE the shared caption constant into its sentence instead of repeating it
@@ -5561,11 +5550,10 @@ std::wstring PromptAndCreateMask(SettingsState* st, HWND hwnd, const std::wstrin
         case MaskNameProblem::None:
             break;
         case MaskNameProblem::Empty:
-            problem = L"The mask name is empty.";
+            problem = L(DlgMaskNameEmpty);
             break;
         case MaskNameProblem::Duplicate:
-            problem = L"A mask with that name already exists. Mask names are compared "
-                      L"without regard to case.";
+            problem = L(DlgMaskNameExists);
             break;
         case MaskNameProblem::ReservedDerivedName:
             // ONE problem code, TWO reasons, so the sentence has to be CHOSEN rather than
@@ -5574,10 +5562,10 @@ std::wstring PromptAndCreateMask(SettingsState* st, HWND hwnd, const std::wstrin
             // second - it recites a list the typed name is not in, which reads as a bug. The
             // VALIDATOR still owns the decision; this only picks the wording, and it picks it
             // off the same constant the row is built from, so there is nothing here to drift.
-            if (IEquals(TrimMaskName(raw), kAddMaskEntryCaption)) {
-                problem = std::wstring(L"That name belongs to the \"") + kAddMaskEntryCaption +
-                          L"\" entry in the mask lists, so a mask cannot be called it. "
-                          L"Choose a different name.";
+            if (IEquals(TrimMaskName(raw), AddMaskEntryCaption())) {
+                wchar_t pbuf[512];
+                swprintf_s(pbuf, L(DlgMaskNameBelongsEntryFmt), AddMaskEntryCaption());
+                problem = pbuf;
                 break;
             }
             // Do NOT recite the refused set item by item. The previous wording listed fewer
@@ -5585,9 +5573,7 @@ std::wstring PromptAndCreateMask(SettingsState* st, HWND hwnd, const std::wstrin
             // and showed "no SMT" on All alone, when every base has a "no SMT" form. Name the
             // bases, then say the suffix applies to all of them - a short true statement beats
             // a long list that drifts out of date the next time BaseGroups gains a label.
-            problem = L"That name is reserved for the masks Game Optimizer detects on its own "
-                      L"(All, Cache, Freq, CCD0 and so on, P-cores, E-cores - each of those "
-                      L"also has a \"no SMT\" form). Choose a different name.";
+            problem = L(DlgMaskNameReserved);
             break;
     }
     if (!problem.empty()) {
@@ -5679,16 +5665,19 @@ void OnRemoveMask(SettingsState* st, HWND hwnd) {
 
     const std::vector<std::wstring> refs = ProfilesReferencingMask(st->work, name);
     if (!refs.empty()) {
-        std::wstring msg = L"The mask \"" + name + L"\" is still used by ";
-        msg += refs.size() == 1 ? L"this profile:\r\n\r\n" : L"these profiles:\r\n\r\n";
+        wchar_t hbuf[512];
+        swprintf_s(hbuf, L(DlgMaskUsedByFmt), name.c_str());
+        std::wstring msg = hbuf;
+        msg += refs.size() == 1 ? L(DlgMaskUsedByOne) : L(DlgMaskUsedByMany);
         for (const std::wstring& p : refs) msg += L"    " + p + L"\r\n";
-        msg += L"\r\nPoint those profiles at another mask first, then remove this one.";
+        msg += L(DlgMaskUsedByTail);
         MessageBoxW(hwnd, msg.c_str(), L"Game Optimizer", MB_OK | MB_ICONWARNING);
         return;
     }
 
-    const std::wstring ask = L"Remove the mask \"" + name + L"\"?\r\n\r\nNo profile uses it. "
-                             L"This cannot be undone once the settings are applied.";
+    wchar_t abuf[512];
+    swprintf_s(abuf, L(DlgMaskRemoveAskFmt), name.c_str());
+    const std::wstring ask = abuf;
     if (MessageBoxW(hwnd, ask.c_str(), L"Game Optimizer",
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
         return;
@@ -5756,7 +5745,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // and kTabGap between them the bar needs 372 px plus the Profiles count badge,
                 // against 880.
                 for (int i = 0; i < PAGE_COUNT; ++i)
-                    theme::TabBarAddItem(st->hNav, IDC_NAV_PROFILES + i, kSettingsPageLabels[i]);
+                    theme::TabBarAddItem(st->hNav, IDC_NAV_PROFILES + i, L(kSettingsPageLabels[i]));
                 theme::TabBarSetSelected(st->hNav, IDC_NAV_PROFILES);
             } else {
                 // Read GetLastError before anything else can overwrite it. Without a
@@ -5766,7 +5755,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LogLine(L"[settings] the tab bar could not be created "
                         L"(class %s), gle=%lu", theme::kTabBarClass, gle);
                 for (int i = 0; i < PAGE_COUNT; ++i) {
-                    st->hNavBtn[i] = Mk(hwnd, L"BUTTON", kSettingsPageLabels[i],
+                    st->hNavBtn[i] = Mk(hwnd, L"BUTTON", L(kSettingsPageLabels[i]),
                                         BS_OWNERDRAW | WS_TABSTOP, IDC_NAV_PROFILES + i);
                     SetButtonKind(st->hNavBtn[i], i == 0 ? theme::ButtonKind::Primary
                                                          : theme::ButtonKind::Ghost);
@@ -5775,7 +5764,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             // Every page heading is its tab's label from settings_pages.h, so "matches the tab
             // character for character" (see hGenHdr below) holds by construction.
-            st->hProfHdr  = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_PROFILES], SS_LEFT, -1);
+            st->hProfHdr  = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_PROFILES]), SS_LEFT, -1);
             // CREATED HERE, BEFORE THE SEARCH BOX AND THE LIST, BECAUSE CREATION ORDER IS
             // TAB ORDER. This window runs IsDialogMessageW (see RunModalLoop), which walks
             // Z-order, and Z-order is the order controls are created in. The button is drawn
@@ -5788,8 +5777,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // heading to mean anything, and the ellipsis is this app's standing convention
             // for a button that opens a dialog - which this one does (PromptName). The
             // phrase is the operator's own, from the request that removed "Add game...".
-            st->hAdd = Mk(hwnd, L"BUTTON", L"Add profile...",
-                          BS_OWNERDRAW | WS_TABSTOP, IDC_ADD);
+            st->hAdd = Mk(hwnd, L"BUTTON", L(LblAddProfile), BS_OWNERDRAW | WS_TABSTOP, IDC_ADD);
             // The search box is a PLAIN edit inside a painted input box: the frame and the
             // magnifier are PaintSettings' (theme::DrawSearchChrome), the placeholder is the
             // EDIT's own (SearchEditProc).
@@ -5799,15 +5787,15 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st->hSearch &&
                 !SetWindowSubclass(st->hSearch, SearchEditProc, kSearchSubclassId, 0))
                 SendMessageW(st->hSearch, EM_SETCUEBANNER, FALSE,
-                             reinterpret_cast<LPARAM>(kSearchPlaceholder));
+                             reinterpret_cast<LPARAM>(L(PickerSearchPlaceholder)));
             st->hProfList = Mk(hwnd, L"LISTBOX", L"",
                                LBS_NOTIFY | LBS_HASSTRINGS | LBS_OWNERDRAWFIXED |
                                    WS_VSCROLL | WS_TABSTOP,
                                IDC_PROFLIST);
             theme::ApplyDarkScrollbars(st->hProfList);
-            st->hDup = Mk(hwnd, L"BUTTON", L"Duplicate", BS_OWNERDRAW | WS_TABSTOP, IDC_DUP);
-            st->hRem = Mk(hwnd, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, IDC_REMOVE);
-            st->hRen = Mk(hwnd, L"BUTTON", L"Rename", BS_OWNERDRAW | WS_TABSTOP, IDC_RENAME);
+            st->hDup = Mk(hwnd, L"BUTTON", L(LblDuplicate), BS_OWNERDRAW | WS_TABSTOP, IDC_DUP);
+            st->hRem = Mk(hwnd, L"BUTTON", L(LblRemove), BS_OWNERDRAW | WS_TABSTOP, IDC_REMOVE);
+            st->hRen = Mk(hwnd, L"BUTTON", L(LblRename), BS_OWNERDRAW | WS_TABSTOP, IDC_RENAME);
             // Primary, because it inherited the header slot the Primary "Add game..." held and
             // creating a profile is this page's one constructive action. Remove stays Danger.
             SetButtonKind(st->hAdd, theme::ButtonKind::Primary);
@@ -5815,20 +5803,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetButtonKind(st->hRem, theme::ButtonKind::Danger);
             SetButtonKind(st->hRen, theme::ButtonKind::Secondary);
 
-            st->hEditHdr = Mk(hwnd, L"STATIC", L"Selected profile", SS_LEFT, -1);
-            st->hEnabled = Mk(hwnd, L"BUTTON", L"Profile enabled",
+            st->hEditHdr = Mk(hwnd, L"STATIC", L(LblSelectedProfile), SS_LEFT, -1);
+            st->hEnabled = Mk(hwnd, L"BUTTON", L(LblProfileEnabled),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ENABLED);
 
-            st->hGameLbl = Mk(hwnd, L"STATIC", L"Game:", SS_LEFT, -1);
+            st->hGameLbl = Mk(hwnd, L"STATIC", L(LblGameLabel), SS_LEFT, -1);
             st->hGame = Mk(hwnd, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, IDC_GAME);
-            st->hGamePick = Mk(hwnd, L"BUTTON", L"Pick running...",
+            st->hGamePick = Mk(hwnd, L"BUTTON", L(LblPickRunning),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_GAMEPICK);
-            st->hGameBrowse = Mk(hwnd, L"BUTTON", L"Browse...",
+            st->hGameBrowse = Mk(hwnd, L"BUTTON", L(LblBrowse),
                                  BS_OWNERDRAW | WS_TABSTOP, IDC_GAMEBROWSE);
             SetButtonKind(st->hGamePick, theme::ButtonKind::Secondary);
             SetButtonKind(st->hGameBrowse, theme::ButtonKind::Secondary);
 
-            st->hGameMaskLbl = Mk(hwnd, L"STATIC", L"Game mask:", SS_LEFT, -1);
+            st->hGameMaskLbl = Mk(hwnd, L"STATIC", L(LblGameMaskLabel), SS_LEFT, -1);
             st->hGameMask = Mk(hwnd, L"COMBOBOX", L"",
                                CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                    WS_VSCROLL | WS_TABSTOP,
@@ -5836,7 +5824,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hGameMaskWarn = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
             if (st->hGameMaskWarn) ShowWindow(st->hGameMaskWarn, SW_HIDE);
 
-            st->hHeavyLbl = Mk(hwnd, L"STATIC", L"Heavy apps and their CPU use:",
+            st->hHeavyLbl = Mk(hwnd, L"STATIC", L(SettingsHeavyAppsUse),
                                SS_LEFT, -1);
             // Was a multi-line EDIT of names. It is now an owner-drawn LISTBOX so each row
             // can carry a live CPU meter beside the name - a text box cannot show that.
@@ -5846,20 +5834,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 WS_VSCROLL | WS_TABSTOP,
                             IDC_HEAVY);
             theme::ApplyDarkScrollbars(st->hHeavy);
-            st->hHeavyPick = Mk(hwnd, L"BUTTON", L"Pick running...",
+            st->hHeavyPick = Mk(hwnd, L"BUTTON", L(LblPickRunning),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYPICK);
             // "Browse..." rather than the old "Add...", and it now does what the name says:
             // it opens the exe browser. Operator's request. The id is unchanged so nothing
             // that dispatches on it moves.
-            st->hHeavyAdd = Mk(hwnd, L"BUTTON", L"Browse...",
+            st->hHeavyAdd = Mk(hwnd, L"BUTTON", L(LblBrowse),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYADD);
-            st->hHeavyRem = Mk(hwnd, L"BUTTON", L"Remove",
+            st->hHeavyRem = Mk(hwnd, L"BUTTON", L(LblRemove),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYREM);
             SetButtonKind(st->hHeavyPick, theme::ButtonKind::Secondary);
             SetButtonKind(st->hHeavyAdd, theme::ButtonKind::Secondary);
             SetButtonKind(st->hHeavyRem, theme::ButtonKind::Danger);
 
-            st->hHeavyMaskLbl = Mk(hwnd, L"STATIC", L"Heavy mask:", SS_LEFT, -1);
+            st->hHeavyMaskLbl = Mk(hwnd, L"STATIC", L(LblHeavyMaskLabel), SS_LEFT, -1);
             st->hHeavyMask = Mk(hwnd, L"COMBOBOX", L"",
                                 CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                     WS_VSCROLL | WS_TABSTOP,
@@ -5867,7 +5855,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hHeavyMaskWarn = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
             if (st->hHeavyMaskWarn) ShowWindow(st->hHeavyMaskWarn, SW_HIDE);
 
-            st->hAutoPin = Mk(hwnd, L"BUTTON", L"Auto-pin busy background processes",
+            st->hAutoPin = Mk(hwnd, L"BUTTON", L(LblAutoPinCaption),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_AUTOPIN);
             // THE PARAGRAPH IS NOW A TOOLTIP. It said the same three things it always said -
             // see AutoPinInfoTipText - but it no longer costs the card two permanent lines
@@ -5885,10 +5873,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Tab would reach it three stops after the controls it sits beside. It switches to
             // the GPU Assignment tab. SECONDARY, not Primary: this card's one primary action is
             // Add profile, and a second accent button in the same card would compete with it.
-            st->hIsolateGpu = Mk(hwnd, L"BUTTON", L"Optimize assignment of GPUs",
+            st->hIsolateGpu = Mk(hwnd, L"BUTTON", L(LblOpenGpuPanel),
                                  BS_OWNERDRAW | WS_TABSTOP, IDC_ISOLATE_GPU);
             SetButtonKind(st->hIsolateGpu, theme::ButtonKind::Secondary);
-            st->hPctLbl = Mk(hwnd, L"STATIC", L"Pin a process above", SS_LEFT, -1);
+            st->hPctLbl = Mk(hwnd, L"STATIC", L(LblPctLabel), SS_LEFT, -1);
             st->hPct = Mk(hwnd, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
                           IDC_PCT);
             // The live status line. Created empty and hidden; RefreshAutoPinStatus fills it
@@ -5914,8 +5902,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // same card already names the optimizer and what to do about it, and it is the
             // CAUSE rather than the effect. What was removed is one fact told three times.
             st->hExtreme = Mk(hwnd, L"BUTTON",
-                              L"Extreme game mode - move every other process to the "
-                              L"background mask",
+                              L(LblExtremeModeCaption),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_EXTREME);
             st->hExtremeInfo = Mk(hwnd, L"STATIC", L"",
                                   SS_OWNERDRAW | SS_NOTIFY, IDC_EXTREMEINFO);
@@ -5940,23 +5927,23 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                      SS_LEFT, IDC_BGPAUSE_WARNING);
             if (st->hBgPauseWarning) ShowWindow(st->hBgPauseWarning, SW_HIDE);
 
-            st->hMapHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_COREMAP], SS_LEFT, -1);
+            st->hMapHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_COREMAP]), SS_LEFT, -1);
             st->hTopoText = Mk(hwnd, L"STATIC", TopologyBlock(*st->topo).c_str(),
                                SS_LEFT, -1);
-            st->hMapMaskLbl = Mk(hwnd, L"STATIC", L"Editing mask:", SS_LEFT, -1);
+            st->hMapMaskLbl = Mk(hwnd, L"STATIC", L(LblEditingMask), SS_LEFT, -1);
             st->hMapMask = Mk(hwnd, L"COMBOBOX", L"",
                               CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                   WS_VSCROLL | WS_TABSTOP,
                               IDC_MAPMASK);
-            st->hMapReset = Mk(hwnd, L"BUTTON", L"Reset to detected",
+            st->hMapReset = Mk(hwnd, L"BUTTON", L(LblResetToDetected),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_MAPRESET);
             SetButtonKind(st->hMapReset, theme::ButtonKind::Secondary);
             // The same constant the Profiles page's combo row is built from: the button and the
             // row are the SAME action and must never end up captioned differently.
-            st->hMapAdd = Mk(hwnd, L"BUTTON", kAddMaskEntryCaption,
+            st->hMapAdd = Mk(hwnd, L"BUTTON", L(LblAddMask),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_MAPADD);
             SetButtonKind(st->hMapAdd, theme::ButtonKind::Secondary);
-            st->hMapRemove = Mk(hwnd, L"BUTTON", L"Remove mask",
+            st->hMapRemove = Mk(hwnd, L"BUTTON", L(LblRemoveMask),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_MAPREMOVE);
             SetButtonKind(st->hMapRemove, theme::ButtonKind::Danger);
             EnableWindow(st->hMapRemove, FALSE);   // SelectMapMask enables it per mask
@@ -5977,9 +5964,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LogLine(L"[settings] the core map control could not be created "
                         L"(class %s), gle=%lu", kCoreMapClass, gle);
                 st->hMapFail = Mk(hwnd, L"STATIC",
-                                  L"The CPU Core Map could not be created, so the per-core view "
-                                  L"is not available on this page. Everything else here still "
-                                  L"works. See GameOptimizer.log in the config folder.",
+                                  L(CoreMapCreationFailed),
                                   SS_LEFT, -1);
             }
 
@@ -5989,7 +5974,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // window holding the whole tab (gpuwindow.cpp): created HIDDEN, holding controls
             // only, and reading nothing until SwitchPage activates it - so opening Settings costs
             // no GPU enumeration and shows no GPU notice on any other tab.
-            st->hGpuHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GPU], SS_LEFT, -1);
+            st->hGpuHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_GPU]), SS_LEFT, -1);
             st->hGpuPanel = CreateGpuPanel(hwnd, IDC_GPU_PANEL);
             if (!st->hGpuPanel) {
                 // Read GetLastError before anything else can overwrite it. The tab still exists.
@@ -5998,31 +5983,37 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const DWORD gle = GetLastError();
                 LogLine(L"[settings] the GPU Assignment panel could not be created, so that tab "
                         L"shows why instead, gle=%lu", gle);
-                st->hGpuFail = Mk(hwnd, L"STATIC",
-                                  L"The GPU Assignment panel could not be created, so GPU assignments "
-                                  L"cannot be seen or changed on this page. Everything else in Settings "
-                                  L"still works. See GameOptimizer.log in the config folder.",
-                                  SS_LEFT, -1);
+                st->hGpuFail = Mk(hwnd, L"STATIC", L(GpuPanelCreateFailed), SS_LEFT, -1);
             }
 
             // Matches the tab above character for character, as hProfHdr and hMapHdr do.
             // A heading that still said "General" under a tab that says "Settings" is the
             // same class of defect as a control whose label and action name different
             // objects - the user cannot tell whether they are on the page they clicked.
-            st->hGenHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GENERAL], SS_LEFT, -1);
-            st->hStartup = Mk(hwnd, L"BUTTON", L"Start with Windows",
+            st->hGenHdr = Mk(hwnd, L"STATIC", L(kSettingsPageLabels[PAGE_GENERAL]), SS_LEFT, -1);
+            st->hStartup = Mk(hwnd, L"BUTTON", L(LblStartWithWindows),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_STARTUP);
-            st->hNotify = Mk(hwnd, L"BUTTON", L"Show notifications",
+            st->hNotify = Mk(hwnd, L"BUTTON", L(LblNotifications),
                              BS_AUTOCHECKBOX | WS_TABSTOP, IDC_NOTIFY);
+            // Язык интерфейса: комбобокс с текущим языком; переключение применяется сразу,
+            // без перезапуска, и сохраняется в config.ini.
+            st->hLanguage = Mk(hwnd, L"STATIC", L(LblLanguage), SS_LEFT, -1);
+            st->hLanguageCombo = Mk(hwnd, L"COMBOBOX", L"",
+                                    CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+                                    IDC_LANGUAGE);
+            SendMessageW(st->hLanguageCombo, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(LangName(Lang::English)));
+            SendMessageW(st->hLanguageCombo, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(LangName(Lang::Russian)));
+            SendMessageW(st->hLanguageCombo, CB_SETCURSEL,
+                         static_cast<WPARAM>(CurrentLanguage() == Lang::Russian ? 1 : 0), 0);
             st->hVCacheManage = Mk(
-                hwnd, L"BUTTON",
-                L"Stop AMD's 3D V-Cache optimizer",
+                hwnd, L"BUTTON", L(ChkVCacheStop),
                 BS_AUTOCHECKBOX | WS_TABSTOP, IDC_VCACHE_MANAGE);
             // This reverses the startup checkbox without changing whether AMD's optimizer
             // runs. It is an ordinary config preference, committed on OK/Apply below.
             st->hVCacheWarn = Mk(
-                hwnd, L"BUTTON",
-                L"Show the AMD 3D V-Cache warning at startup",
+                hwnd, L"BUTTON", L(ChkVCacheWarn),
                 BS_AUTOCHECKBOX | WS_TABSTOP, IDC_VCACHE_WARN);
             // v0.5.8. The caption says what it does and nothing else: Windows' per-application GPU
             // preference decides which GPU an application DRAWS on, and NVIDIA keeps which GPU its
@@ -6037,8 +6028,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // always puts back what this product wrote, and its own question says so when the box is
             // clear.
             st->hCudaGpu = Mk(
-                hwnd, L"BUTTON",
-                L"Also set which GPU CUDA uses",
+                hwnd, L"BUTTON", L(ChkCudaGpu),
                 BS_AUTOCHECKBOX | WS_TABSTOP, IDC_CUDA_GPU);
             // No description STATIC under the stop checkbox - the operator removed the paragraph,
             // and the control went with it so the layout closes up instead of leaving a gap.
@@ -6046,11 +6036,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // It exists only when vcache_original_start is recorded (>= 0).
             if (cd::ShowVCacheRestoreControl(st->work.vcacheOriginalStart)) {
                 st->hVCacheRestore = Mk(
-                    hwnd, L"BUTTON",
-                    L"Restore AMD's driver startup setting (requires a restart)",
+                    hwnd, L"BUTTON", L(BtnVCacheRestore),
                     BS_PUSHBUTTON | WS_TABSTOP, IDC_VCACHE_RESTORE);
             }
-            st->hPollLbl = Mk(hwnd, L"STATIC", L"Poll interval (ms):", SS_LEFT, -1);
+            st->hPollLbl = Mk(hwnd, L"STATIC", L(LblPollInterval), SS_LEFT, -1);
             st->hPoll = Mk(hwnd, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
                            IDC_POLL);
             st->hGameModeStatus = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
@@ -6060,7 +6049,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st->hVCacheRestoreHint) ShowWindow(st->hVCacheRestoreHint, SW_HIDE);
             if (st->hVCacheEffect) ShowWindow(st->hVCacheEffect, SW_HIDE);
             st->hBlocked = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
-            st->hInspect = Mk(hwnd, L"BUTTON", L"Inspect processes...",
+            st->hInspect = Mk(hwnd, L"BUTTON", L(BtnInspectEllipsis),
                               BS_OWNERDRAW | WS_TABSTOP, IDC_INSPECT);
             SetButtonKind(st->hInspect, theme::ButtonKind::Secondary);
             // The readout card. Its two strings live in irq_policy.h, not here, because the
@@ -6135,10 +6124,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // BS_OWNERDRAW and BS_DEFPUSHBUTTON share the low style nibble, so OK cannot be
             // both. Enter still reaches IDOK: IsDialogMessageW falls back to IDOK when the
             // window reports no default id, which is exactly this case.
-            st->hOk = Mk(hwnd, L"BUTTON", L"OK", BS_OWNERDRAW | WS_TABSTOP, IDOK);
-            st->hCancel = Mk(hwnd, L"BUTTON", L"Cancel", BS_OWNERDRAW | WS_TABSTOP,
+            st->hOk = Mk(hwnd, L"BUTTON", L(LblOK), BS_OWNERDRAW | WS_TABSTOP, IDOK);
+            st->hCancel = Mk(hwnd, L"BUTTON", L(LblCancel), BS_OWNERDRAW | WS_TABSTOP,
                              IDCANCEL);
-            st->hApply = Mk(hwnd, L"BUTTON", L"Apply", BS_OWNERDRAW | WS_TABSTOP, IDC_APPLY);
+            st->hApply = Mk(hwnd, L"BUTTON", L(LblApply), BS_OWNERDRAW | WS_TABSTOP, IDC_APPLY);
             SetButtonKind(st->hOk, theme::ButtonKind::Primary);
             SetButtonKind(st->hCancel, theme::ButtonKind::Secondary);
             SetButtonKind(st->hApply, theme::ButtonKind::Secondary);
@@ -6162,7 +6151,8 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 // Every CBS_DROPDOWNLIST combo paints itself on the card it sits on, and its
                 // drop-down list gets the dark scrollbar (InstallComboChrome does both).
-                HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask };
+                HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask,
+                                  st->hLanguageCombo };
                 for (HWND c : combos) theme::InstallComboChrome(c, theme::P().cardBg);
             }
 
@@ -6690,10 +6680,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             // read as a clear. Refuse it here, at edit time, and put the
                             // mask's current ids back on the map.
                             SelectMapMask(st);
-                            MessageBoxW(hwnd,
-                                        L"A mask must keep at least one processor. An empty "
-                                        L"selection is how a mask is cleared, not how one is "
-                                        L"applied, so the last processor was put back.",
+                            MessageBoxW(hwnd, L(MsgMaskNeedsOneProcessor),
                                         L"Game Optimizer", MB_OK | MB_ICONWARNING);
                             return 0;
                         }
@@ -6985,16 +6972,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         DWORD error = ERROR_SUCCESS;
                         if (!LaunchVCacheSetElevated(false, error)) {
                             if (error != ERROR_CANCELLED) {
-                                MessageBoxW(hwnd,
-                                            L"The AMD 3D V-Cache driver restore did not complete. "
-                                            L"See the log for details.",
+                                MessageBoxW(hwnd, L(MsgVCacheRestoreFailed),
                                             L"Game Optimizer", MB_OK | MB_ICONWARNING);
                             }
                         } else {
-                            MessageBoxW(hwnd,
-                                        L"AMD's 3D V-Cache driver startup setting has been restored. "
-                                        L"Restart Windows for the change to take effect.",
-                                        L"Restart required", MB_OK | MB_ICONINFORMATION);
+                            MessageBoxW(hwnd, L(MsgVCacheRestoreDone),
+                                        L(TitleRestartRequired), MB_OK | MB_ICONINFORMATION);
                         }
                     }
                     return 0;
@@ -7002,12 +6985,23 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool on = IsChecked(st->hStartup);
                     st->work.startWithWindows = on;
                     if (!SetStartWithWindows(on)) {
-                        MessageBoxW(hwnd,
-                                    L"The Run registry value could not be written, so "
-                                    L"\"Start with Windows\" was not changed.",
+                        MessageBoxW(hwnd, L(MsgRunValueFailed),
                                     L"Game Optimizer", MB_OK | MB_ICONWARNING);
                         SetChecked(st->hStartup, GetStartWithWindows());
                         st->work.startWithWindows = GetStartWithWindows();
+                    }
+                    return 0;
+                }
+                case IDC_LANGUAGE: {
+                    const int sel = static_cast<int>(SendMessageW(st->hLanguageCombo,
+                                                                  CB_GETCURSEL, 0, 0));
+                    if (sel >= 0) {
+                        SetLanguage(sel == 1 ? Lang::Russian : Lang::English);
+                        st->work.language = static_cast<int>(CurrentLanguage());
+                        ApplyChanges(st, hwnd);
+                        // The new language takes effect the next time Settings is opened.
+                        // Close this window so the user can reopen it in the new language.
+                        SendMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                     return 0;
                 }
@@ -7122,8 +7116,8 @@ LRESULT CALLBACK PromptProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hLabel = Mk(hwnd, L"STATIC", st->caption.c_str(), SS_LEFT, -1);
             st->hEdit = Mk(hwnd, L"EDIT", st->text.c_str(), ES_AUTOHSCROLL | WS_TABSTOP,
                            100, WS_EX_CLIENTEDGE);
-            st->hOk = Mk(hwnd, L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
-            st->hCancel = Mk(hwnd, L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL);
+            st->hOk = Mk(hwnd, L"BUTTON", L(LblOK), BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
+            st->hCancel = Mk(hwnd, L"BUTTON", L(LblCancel), BS_PUSHBUTTON | WS_TABSTOP, IDCANCEL);
             FontApply fa; fa.f = st->font;
             EnumChildWindows(hwnd, ApplyFontProc, reinterpret_cast<LPARAM>(&fa));
 
@@ -7264,16 +7258,14 @@ std::wstring HexMask(ULONG_PTR v) {
 std::wstring BuildInspectReport(SettingsState* st) {
     std::wstring out;
 
-    if (!st->engine) return L"The engine is not running, so nothing is being governed.";
+    if (!st->engine) return L(InspectEngineNotRunning);
 
     EngineStatus s = st->engine->GetStatus();
     const bool hasCore0Sample = s.core0IsrDpcPct > 0.0 || s.core0IrqPerSec > 0.0 ||
                                 s.core0Hot || s.core0Dodged;
     if (s.governed.empty() && s.pausedGames.empty() && !hasCore0Sample &&
         s.pauseNotice.empty()) {
-        return L"No processes are being governed right now, so there is nothing to inspect. "
-               L"A profile has to be enabled and its game running before Game Optimizer "
-               L"assigns anything.";
+        return L(InspectNothingGoverned);
     }
 
     auto pausedByUs = [&s](DWORD pid) {
@@ -7283,35 +7275,44 @@ std::wstring BuildInspectReport(SettingsState* st) {
     };
 
     if (!s.pausedGames.empty()) {
-        out += L"Paused by Game Optimizer\r\n";
+        out += L(InspectSectionPausedByUs);
         for (const PausedGameInfo& game : s.pausedGames) {
             const ThreadSuspendState suspend = QueryThreadSuspendState(game.pid);
-            const std::wstring counts = suspend.ok
-                                            ? std::to_wstring(suspend.suspendedThreads) +
-                                                  L" of " + std::to_wstring(suspend.threads)
-                                            : L"unknown";
-            const std::wstring reason = game.manual
-                                            ? L"paused from the tray"
-                                            : L"paused while " + game.pausedBy +
-                                                  L" was in front";
-            out += game.exeName + L" (pid " +
-                   std::to_wstring(static_cast<unsigned long>(game.pid)) +
-                   L") - profile " + game.profile + L"; " + reason +
-                   L"; threads suspended: " + counts + L"; priority: " +
-                   PriorityClassName(ReadPriorityClass(game.pid)) + L"\r\n";
+            std::wstring counts;
+            if (suspend.ok) {
+                wchar_t cbuf[64];
+                swprintf_s(cbuf, L(InspectSuspendCountFmt),
+                           static_cast<int>(suspend.suspendedThreads),
+                           static_cast<int>(suspend.threads));
+                counts = cbuf;
+            } else {
+                counts = L(InspectSuspendUnknown);
+            }
+            const std::wstring reason =
+                game.manual ? std::wstring(L(InspectPausedFromTray))
+                            : F(InspectPausedWhileFmt, game.pausedBy);
+            wchar_t lbuf[2048];
+            swprintf_s(lbuf, L(InspectGameLineFmt), game.exeName.c_str(),
+                       static_cast<unsigned long>(game.pid), game.profile.c_str(),
+                       reason.c_str(), counts.c_str(),
+                       PriorityClassName(ReadPriorityClass(game.pid)));
+            out += lbuf;
         }
         out += L"\r\n";
     }
 
     if (!s.pauseNotice.empty()) {
-        out += L"Pause notice\r\n";
+        out += L(InspectSectionPauseNotice);
         out += s.pauseNotice + L"\r\n\r\n";
     }
 
     if (hasCore0Sample) {
-        out += L"Core 0 driver interrupts\r\n";
-        out += L"DPC+IRQ " + std::to_wstring(std::lround(s.core0IsrDpcPct)) +
-               L"% (" + std::to_wstring(std::lround(s.core0IrqPerSec)) + L" IRQ/s)\r\n";
+        out += L(InspectSectionCore0);
+        wchar_t dbuf[128];
+        swprintf_s(dbuf, L(InspectDpcLineFmt),
+                   static_cast<int>(std::lround(s.core0IsrDpcPct)),
+                   static_cast<int>(std::lround(s.core0IrqPerSec)));
+        out += dbuf;
         Core0HotState core0;
         core0.hot = s.core0Hot;
         core0.lastIsrDpcPct = s.core0IsrDpcPct;
@@ -7320,17 +7321,19 @@ std::wstring BuildInspectReport(SettingsState* st) {
                                                 s.gameMaskCanDodge);
         if (!hint.empty()) out += hint + L"\r\n";
         if (s.core0Dodged && !s.core0Hot) {
-            out += L"Game moved off Core 0 (stays until the game exits)\r\n";
+            out += L(InspectGameMovedOffCore0);
         }
         out += L"\r\n";
     }
 
     if (s.gamePriorityRaised || s.heavyPriorityCapped > 0) {
-        out += L"Extreme game mode\r\n";
-        if (s.gamePriorityRaised) out += L"Game priority: raised to High\r\n";
+        out += L(InspectSectionExtreme);
+        if (s.gamePriorityRaised) out += L(InspectGamePriorityRaised);
         if (s.heavyPriorityCapped > 0) {
-            out += L"Background apps lowered to Normal priority: " +
-                   std::to_wstring(s.heavyPriorityCapped) + L"\r\n";
+            wchar_t pbuf[128];
+            swprintf_s(pbuf, L(InspectBackgroundLoweredFmt),
+                       static_cast<int>(s.heavyPriorityCapped));
+            out += pbuf;
         }
         out += L"\r\n";
     }
@@ -7348,14 +7351,17 @@ std::wstring BuildInspectReport(SettingsState* st) {
     for (size_t i = 0; i < s.governed.size(); ++i) {
         const GovernedProcess& g = s.governed[i];
 
-        std::wstring nm = g.name.empty() ? std::wstring(L"(unnamed)") : g.name;
-        out += nm + L" (pid " + std::to_wstring(static_cast<unsigned long>(g.pid)) + L")\r\n";
+        std::wstring nm = g.name.empty() ? std::wstring(L(InspectUnnamed)) : g.name;
+        wchar_t hbuf[1024];
+        swprintf_s(hbuf, L(InspectProcHeaderFmt), nm.c_str(),
+                   static_cast<unsigned long>(g.pid));
+        out += hbuf;
 
         const ThreadSuspendState suspend = QueryThreadSuspendState(g.pid);
-        out += L"    Suspended: " +
-               std::wstring(SuspendedColumnText(pausedByUs(g.pid), suspend)) + L"\r\n";
-        out += L"    Priority: " +
-               std::wstring(PriorityClassName(ReadPriorityClass(g.pid))) + L"\r\n";
+        out += F(InspectSuspendedLineFmt,
+                 std::wstring(SuspendedColumnText(pausedByUs(g.pid), suspend)));
+        out += F(InspectPriorityLineFmt,
+                 std::wstring(PriorityClassName(ReadPriorityClass(g.pid))));
 
         const Mask* m = applied.FindMask(g.maskName);
         std::wstring baseMaskName;
@@ -7368,74 +7374,79 @@ std::wstring BuildInspectReport(SettingsState* st) {
         // the next line says nothing was assigned, and "Assigned mask" above "so nothing was
         // assigned" read as a contradiction (visual gate round 7, final group, 2026-12-07).
         if (g.maskName.empty()) {
-            out += L"    Mask for this process: none - this process is being cleared.\r\n\r\n";
+            out += L(InspectMaskNone);
             continue;
         }
         if (m == nullptr) {
-            out += L"    Mask for this process: \"" + g.maskName +
-                   L"\" (not in the saved config; nothing applied).\r\n\r\n";
+            out += F(InspectMaskMissingFmt, g.maskName);
             continue;
         }
 
         const std::vector<ULONG>& expectedIds = extremeMoved ? extremeIds : m->ids;
         InspectionResult r = InspectProcess(g.pid, expectedIds, st->live);
 
-        out += L"    Mask for this process: \"" + g.maskName + L"\" (" +
-               std::to_wstring(expectedIds.size()) + L" processors)\r\n";
+        wchar_t mbuf[1024];
+        swprintf_s(mbuf, L(InspectMaskLineFmt), g.maskName.c_str(),
+                   static_cast<int>(expectedIds.size()));
+        out += mbuf;
         if (extremeMoved) {
-            out += L"    Moved by Extreme game mode: base mask \"" + baseMaskName +
-                   L"\" without Core 0.\r\n";
+            out += F(InspectExtremeMovedFmt, baseMaskName);
         }
 
         if (g.blocked) {
-            out += L"    Not applied: the process is elevated or protected, so nothing was "
-                   L"assigned.\r\n";
+            out += L(InspectNotApplied);
         }
 
         if (!r.opened) {
-            out += L"    Read-back: could not open the process (access denied, or it has "
-                   L"exited).\r\n";
+            out += L(InspectReadbackOpenFailed);
         } else if (r.assignmentMatches) {
             anyMatched = true;
-            out += L"    Read-back: Windows reports the same " +
-                   std::to_wstring(r.actualIds.size()) + L" ids Game Optimizer assigned.\r\n";
+            wchar_t rbuf[128];
+            swprintf_s(rbuf, L(InspectReadbackMatchFmt),
+                       static_cast<int>(r.actualIds.size()));
+            out += rbuf;
         } else if (r.actualIds.empty()) {
-            out += L"    Read-back: Windows reports no default CPU sets; none assigned now.\r\n";
+            out += L(InspectReadbackNone);
         } else {
-            out += L"    Read-back: Windows reports " + std::to_wstring(r.actualIds.size()) +
-                   L" other ids; something else changed its CPU sets.\r\n";
+            wchar_t rbuf[128];
+            swprintf_s(rbuf, L(InspectReadbackOtherFmt),
+                       static_cast<int>(r.actualIds.size()));
+            out += rbuf;
         }
 
         if (r.totalInMask > 0 && r.parkedInMask == r.totalInMask) {
-            out += L"    Parked: all " + std::to_wstring(r.totalInMask) +
-                   L" of this mask's processors are parked; Windows may ignore it.\r\n";
+            wchar_t pbuf[128];
+            swprintf_s(pbuf, L(InspectParkedAllFmt),
+                       static_cast<int>(r.totalInMask));
+            out += pbuf;
         } else if (r.parkedInMask > 0) {
-            out += L"    Parked: " + std::to_wstring(r.parkedInMask) + L" of this mask's " +
-                   std::to_wstring(r.totalInMask) +
-                   L" processors are parked; Windows may ignore it.\r\n";
+            wchar_t pbuf[128];
+            swprintf_s(pbuf, L(InspectParkedSomeFmt),
+                       static_cast<int>(r.parkedInMask),
+                       static_cast<int>(r.totalInMask));
+            out += pbuf;
         } else {
-            out += L"    Parked: none of this mask's " + std::to_wstring(r.totalInMask) +
-                   L" processors are parked right now.\r\n";
+            wchar_t pbuf[128];
+            swprintf_s(pbuf, L(InspectParkedNoneFmt),
+                       static_cast<int>(r.totalInMask));
+            out += pbuf;
         }
 
         if (!r.opened) {
-            out += L"    Affinity mask: not readable for this process.\r\n";
+            out += L(InspectAffinityUnreadable);
         } else if (r.hasRestrictiveAffinity) {
-            out += L"    Affinity mask: restricted by something else to " +
-                   HexMask(r.processAffinity) + L" of " + HexMask(r.systemAffinity) +
-                   L".\r\n";
-            out += L"    Windows puts an affinity mask above CPU Sets, so this can defeat "
-                   L"the mask.\r\n";
+            out += F(InspectAffinityRestrictedFmt, HexMask(r.processAffinity),
+                     HexMask(r.systemAffinity));
+            out += L(InspectAffinityDefeatNote);
         } else {
-            out += L"    Affinity mask: none set - the process may use the whole machine.\r\n";
+            out += L(InspectAffinityNone);
         }
 
         out += L"\r\n";
     }
 
     if (anyMatched) {
-        out += L"A matching read-back confirms the assignment was STORED; it is not evidence "
-               L"that the scheduler is honoring it.\r\n";
+        out += L(InspectMatchCaveat);
     }
 
     return out;
@@ -7501,16 +7512,7 @@ LRESULT CALLBACK InspectProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st = reinterpret_cast<InspectState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
             st->dpi = DpiOf(hwnd);
             st->font = MakeUiFont(st->dpi, false);
-            st->hIntro = Mk(hwnd, L"STATIC",
-                L"This shows what Game Optimizer assigned and what Windows reports back. It "
-                L"cannot show where a process is actually running: reading that would mean "
-                L"running code inside the process, and this app never injects anything. A "
-                L"matching read-back is not proof the assignment took effect - on the machine "
-                L"Game Optimizer was developed on, Windows accepted a mask of 16 parked "
-                L"processors, echoed all 16 back, and ran the threads on the other CCD "
-                L"anyway. The parked and "
-                L"affinity lines are the two things that can prevent a mask taking effect.",
-                SS_LEFT, -1);
+            st->hIntro = Mk(hwnd, L"STATIC", L(InspectIntro), SS_LEFT, -1);
             // CREATED EMPTY, THEN FILLED. With Extreme game mode on a busy machine the report
             // runs to hundreds of processes, and an EDIT created with that much initial text is
             // not created at all: the dialog showed its intro over an empty grey area (visual
@@ -7525,7 +7527,7 @@ LRESULT CALLBACK InspectProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SendMessageW(st->hText, EM_SETLIMITTEXT, 0, 0);
                 SetWindowTextW(st->hText, st->body.c_str());
             }
-            st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
+            st->hClose = Mk(hwnd, L"BUTTON", L(GpuBtnClose), BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
             FontApply fa; fa.f = st->font;
             EnumChildWindows(hwnd, ApplyFontProc, reinterpret_cast<LPARAM>(&fa));
             InspectLayout(st, hwnd);
@@ -7593,7 +7595,7 @@ void ShowInspectReport(SettingsState* st, HWND owner) {
     int y = orc.top + ((orc.bottom - orc.top) - h) / 2;
 
     HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kInspectClass,
-                                L"What Game Optimizer assigned",
+                                L(InspectTitle),
                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX,
                                 x, y, w, h, owner, nullptr,
                                 GetModuleHandleW(nullptr), &is);
@@ -7624,7 +7626,7 @@ std::wstring PickRunningProcess(HWND owner) {
     int y = orc.top + ((orc.bottom - orc.top) - h) / 2;
 
     HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kPickerClass,
-                                L"Pick a running process",
+                                L(PickerTitle),
                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX,
                                 x, y, w, h, owner, nullptr,
                                 GetModuleHandleW(nullptr), &st);
@@ -7640,11 +7642,11 @@ std::wstring BrowseForExe(HWND owner) {
     ZeroMemory(&ofn, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = owner;
-    ofn.lpstrFilter = L"Executables (*.exe)\0*.exe\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L(DlgExeFilter);
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = buf;
     ofn.nMaxFile = static_cast<DWORD>(sizeof(buf) / sizeof(buf[0]));
-    ofn.lpstrTitle = L"Select a game executable";
+    ofn.lpstrTitle = L(DlgSelectExeTitle);
     ofn.lpstrDefExt = L"exe";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return std::wstring();
@@ -7779,7 +7781,7 @@ void ShowSettings(HWND owner, Config& cfg, const Topology& topo, Engine& engine)
     // No WS_VSCROLL: the sidebar replaced the scrolling column outright.
     // An owned window is otherwise excluded from the taskbar and Alt+Tab. Keep the owner
     // deliberately: it keeps Settings above the tray window and preserves correct closing.
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L"Game Optimizer - Settings",
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, kSettingsClass, L(SettingsWindowTitle),
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                 x, y, w, h, owner, nullptr,
                                 GetModuleHandleW(nullptr), st);

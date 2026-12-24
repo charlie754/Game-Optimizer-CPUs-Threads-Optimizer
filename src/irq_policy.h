@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "lang.h"
 #include "topology.h"      // brings <windows.h>; the same shape mask_edit.h uses
 
 namespace cd {
@@ -72,25 +73,17 @@ inline bool IrqRefusalIsHard(IrqRefusal r) { return r != IrqRefusal::None; }
 inline const wchar_t* IrqRefusalReason(IrqRefusal r) {
     switch (r) {
         case IrqRefusal::None:
-            return L"This machine is in scope for the readings below.";
+            return L(IrqRefusalNone);
         case IrqRefusal::MultipleProcessorGroups:
-            return L"This machine reports more than one processor group. The values this page "
-                   L"decodes address one group only, so it cannot describe this machine "
-                   L"correctly.";
+            return L(IrqRefusalMultiGroup);
         case IrqRefusal::TooManyProcessors:
-            return L"This machine has more than 64 logical processors. The values this page "
-                   L"decodes cannot name a processor above 63, so it cannot describe this "
-                   L"machine correctly.";
+            return L(IrqRefusalTooManyProcessors);
         case IrqRefusal::UnexpectedProcessorNumbering:
-            return L"This machine numbers its processors in a way this page has never been "
-                   L"tested against, so it cannot be sure which bit means which processor. It "
-                   L"will not guess.";
+            return L(IrqRefusalProcessorNumbering);
         case IrqRefusal::CountersUnavailable:
-            return L"Windows did not give this page the per-processor counters it needs, so "
-                   L"there is nothing to measure. Running lodctr /R from an administrator "
-                   L"command prompt rebuilds them.";
+            return L(IrqRefusalCountersUnavailable);
     }
-    return L"This machine is out of scope for a reason this page has no sentence for.";
+    return L(IrqRefusalUnknown);
 }
 
 // Machine scope. THREE INDEPENDENT TESTS ON PURPOSE.
@@ -199,18 +192,19 @@ inline std::wstring FormatCpuList(ULONG_PTR mask) {
 // cannot count at a glance, and the whole point of this page is that the number is checkable.
 inline std::wstring FormatCpuListWithCount(ULONG_PTR mask) {
     const int n = IrqPopCount(mask);
-    if (n == 0) return L"no processors";
-    std::wstring s = L"CPUs " + FormatCpuList(mask) + L" (" + std::to_wstring(n);
-    s += (n == 1) ? L" processor)" : L" processors)";
-    return s;
+    if (n == 0) return L(IrqNoProcessors);
+    return Fmt(IrqCpuListWithCountFmt,
+               { FormatCpuList(mask), std::to_wstring(n),
+                 std::wstring(n == 1 ? L(IrqProcessorOne) : L(IrqProcessorMany)) });
 }
 
 // "16 processors", "1 processor". The count alone, in the same words and the same singular
 // rule as FormatCpuListWithCount, for a column too narrow to hold the list itself.
 inline std::wstring IrqProcessorCountText(ULONG_PTR mask) {
     const int n = IrqPopCount(mask);
-    if (n == 0) return L"no processors";
-    return std::to_wstring(n) + ((n == 1) ? L" processor" : L" processors");
+    if (n == 0) return L(IrqNoProcessors);
+    return std::to_wstring(n) + L" " +
+           (n == 1 ? L(IrqProcessorOne) : L(IrqProcessorMany));
 }
 
 // The "Windows target" column of the device list. The full list when it fits the column,
@@ -370,32 +364,21 @@ inline IrqAgreement IrqClassifyAgreement(const IrqPolicyReadout& r) {
 inline std::wstring IrqAgreementText(IrqAgreement a, const IrqPolicyReadout& r) {
     switch (a) {
         case IrqAgreement::Unreadable:
-            return L"This page could not read this device's interrupt keys. That is not the "
-                   L"same as there being nothing in them - it means the read failed.";
+            return L(IrqAgreementUnreadable);
         case IrqAgreement::NeitherPresent:
-            return L"Nothing on this device names a processor set. Windows places its "
-                   L"interrupts by its own default.";
+            return L(IrqAgreementNeitherPresent);
         case IrqAgreement::PolicyOnly:
-            return L"A policy on this device names " + FormatCpuListWithCount(r.policyMask) +
-                   L". Windows has recorded no target set of its own for it.";
+            return F(IrqAgreementPolicyOnlyFmt, FormatCpuListWithCount(r.policyMask));
         case IrqAgreement::TargetOnly:
-            return L"This device carries no interrupt affinity policy, and Windows has "
-                   L"recorded a target set of its own naming " +
-                   FormatCpuListWithCount(r.targetMask) +
-                   L". That set was written by Windows, not by any policy on this device.";
+            return F(IrqAgreementTargetOnlyFmt, FormatCpuListWithCount(r.targetMask));
         case IrqAgreement::Agree:
-            return L"The policy on this device and the target set Windows recorded for it "
-                   L"name the same processors: " + FormatCpuListWithCount(r.policyMask) + L".";
+            return F(IrqAgreementAgreeFmt, FormatCpuListWithCount(r.policyMask));
         case IrqAgreement::Disagree:
-            return L"THESE TWO DISAGREE. The policy on this device names " +
-                   FormatCpuListWithCount(r.policyMask) +
-                   L", and the target set Windows recorded for it names " +
-                   FormatCpuListWithCount(r.targetMask) +
-                   L". The policy is what somebody asked for; the target set is what Windows "
-                   L"wrote down. This page cannot tell you which of them the hardware is "
-                   L"following.";
+            return Fmt(IrqAgreementDisagreeFmt,
+                       { FormatCpuListWithCount(r.policyMask),
+                         FormatCpuListWithCount(r.targetMask) });
     }
-    return L"This page has no sentence for the state these two keys are in.";
+    return L(IrqAgreementUnknown);
 }
 
 // The static policy column, on its own. Unreadable is NEVER folded into "not set": an
@@ -415,16 +398,13 @@ inline std::wstring IrqPolicyStateText(IrqPolicyState s,
                                        const std::wstring& cpuListWithCount) {
     switch (s) {
         case IrqPolicyState::NotConfigured:
-            return L"Not set. Windows chooses this device's interrupt processors.";
+            return L(IrqPolicyNotSet);
         case IrqPolicyState::Configured:
-            return L"Set to " + cpuListWithCount +
-                   L". That is what the registry holds; it is not a statement about where "
-                   L"interrupts land.";
+            return F(IrqPolicySetFmt, cpuListWithCount);
         case IrqPolicyState::Unreadable:
-            return L"This page could not read this device's interrupt policy. That is not the "
-                   L"same as there being none - it means the read failed.";
+            return L(IrqPolicyUnreadable);
     }
-    return L"This page has no sentence for this device's interrupt policy.";
+    return L(IrqPolicyUnknown);
 }
 
 // ---- Naming the group honestly ---------------------------------------------
@@ -435,12 +415,12 @@ enum class GameGroupSource { LiveProfile, MachineDefault, Unknown };
 
 inline const wchar_t* GameGroupPhrase(GameGroupSource s) {
     switch (s) {
-        case GameGroupSource::LiveProfile:    return L"the group your game is assigned to";
+        case GameGroupSource::LiveProfile:    return L(IrqGameGroupLive);
         case GameGroupSource::MachineDefault:
-            return L"this machine's default game group - no game is running right now";
-        case GameGroupSource::Unknown:        return L"a group this page could not identify";
+            return L(IrqGameGroupDefault);
+        case GameGroupSource::Unknown:        return L(IrqGameGroupUnknown);
     }
-    return L"a group this page has no phrase for";
+    return L(IrqGameGroupFallback);
 }
 
 // ---- Number formatting shared by every sentence ---------------------------
@@ -454,35 +434,13 @@ inline std::wstring IrqFormatPct(double v) {
 
 // ---- Every remaining user-facing literal -----------------------------------
 inline const wchar_t* IrqBenchIntroText() {
-    return
-        L"Windows CPU Sets move THREADS. A driver's deferred procedure call is not a thread - "
-        L"it runs above every thread and interrupts whatever is on its processor. So when a "
-        L"processor inside your game's group is spending its time on DPCs and on interrupt "
-        L"service, moving processes around cannot reach it.\r\n"
-        L"\r\n"
-        L"This page only measures. It reads the per-processor counters Windows already "
-        L"publishes, and it reads each PCI device's interrupt keys out of the registry. It "
-        L"writes nothing, it changes nothing, and it asks for no administrator approval.\r\n"
-        L"\r\n"
-        L"Three things it cannot do. It cannot name the driver that owns a DPC - Windows does "
-        L"not expose that to an ordinary program, and naming one needs a kernel trace, which "
-        L"LatencyMon and Windows Performance Recorder can take. It cannot measure your game; "
-        L"nothing on this page looks at a game at all. And it has never been shown - not here, "
-        L"and not by the measurements this page was built on - that a high DPC percentage on "
-        L"one processor changes anything you would notice while playing. A number on this page "
-        L"is a number about your machine, not a verdict about your session.\r\n"
-        L"\r\n"
-        L"On the machine this was developed on, an interrupt affinity policy was written by "
-        L"hand onto one graphics adapter and the DPC time did not move. The readout below is "
-        L"why that is worth seeing: Windows keeps its OWN target set beside the policy, and on "
-        L"that machine the two named different processors. So this page shows you both, and "
-        L"says so when they disagree.";
+    return L(IrqBenchIntro);
 }
 
 // The card on the Settings General page. These three live HERE rather than in settings.cpp
 // for one reason: the wording gate in tests\test_main.cpp pins the strings in THIS file, and
 // a sentence written next to the button that opens the page would sit outside it.
-inline const wchar_t* IrqCardHeadingText() { return L"Interrupts and DPCs"; }
+inline const wchar_t* IrqCardHeadingText() { return L(IrqCardHeading); }
 
 // THIS SENTENCE IS NARROW ON PURPOSE, AND THE WIDE ONE IT REPLACED WAS MEASURED WRONG. It
 // used to say "no processor assignment can move one" and "there is a kind of stutter nothing
@@ -502,29 +460,23 @@ inline const wchar_t* IrqCardHeadingText() { return L"Interrupts and DPCs"; }
 // cannot reach one. Pinned character for character by Test_Y11 - the wording deny-list in
 // Test_X10 cannot catch a sentence that is merely too strong, because it says no banned word.
 inline const wchar_t* IrqCardLineText() {
-    return L"CPU Sets move threads. A driver's deferred procedure call is not a thread - it "
-           L"runs above every thread on its processor - so the processor assignment this "
-           L"window makes cannot move one. This opens a read-only readout of where interrupt "
-           L"and DPC time is landing on this machine. It measures; it changes nothing.";
+    return L(IrqCardLine);
 }
 
-inline const wchar_t* IrqCardButtonCaption() { return L"Interrupt readout..."; }
+inline const wchar_t* IrqCardButtonCaption() { return L(IrqCardButton); }
 
 inline const wchar_t* IrqDeviceHeadingText() {
-    return L"PCI devices, read-only. This page does not know which device owns the interrupt "
-           L"time above and does not rank them - a ranking would be a guess dressed as a "
-           L"measurement.";
+    return L(IrqDeviceHeading);
 }
 
 inline const wchar_t* IrqNoDevicesText() {
-    return L"No present PCI device could be enumerated, so there is nothing to read. The "
-           L"per-processor measurements above do not depend on this list.";
+    return L(IrqNoDevices);
 }
 
-inline const wchar_t* IrqWindowsChoosesText() { return L"Windows chooses"; }
-inline const wchar_t* IrqUnreadableColumnText() { return L"could not be read"; }
-inline const wchar_t* IrqNotRecordedText() { return L"not recorded"; }
-inline const wchar_t* IrqNotSetText() { return L"not set"; }
+inline const wchar_t* IrqWindowsChoosesText() { return L(IrqWindowsChooses); }
+inline const wchar_t* IrqUnreadableColumnText() { return L(IrqUnreadableColumn); }
+inline const wchar_t* IrqNotRecordedText() { return L(IrqNotRecorded); }
+inline const wchar_t* IrqNotSetText() { return L(IrqNotSet); }
 
 // THE SENTENCE WHILE A CAPTURE HAS NOT YET PRODUCED A FIGURE FOR THE GAME'S GROUP. It is shown
 // from the moment a capture starts - on open and after "Measure again" - until a processor in
@@ -533,15 +485,13 @@ inline const wchar_t* IrqNotSetText() { return L"not set"; }
 // samples in fell through to IrqNoGroupMeasuredSentence, the end-of-capture verdict, beside a
 // button still reading "Measuring 2 of 7...".
 inline std::wstring IrqNotStartedText() {
-    return L"Collecting. The first collection primes the counters and is thrown away, and a "
-           L"processor's figures appear once it has " + std::to_wstring(kIrqMinSamples) +
-           L" valid samples.";
+    return F(IrqNotStartedFmt, std::to_wstring(kIrqMinSamples));
 }
 
 // The cell a processor row shows while the capture is still running and that processor has
 // fewer than kIrqMinSamples valid samples. "not measured" is the end-of-capture state; this
 // one says the figure is on its way.
-inline const wchar_t* IrqCollectingCellText() { return L"collecting..."; }
+inline const wchar_t* IrqCollectingCellText() { return L(IrqCollectingCell); }
 
 // Whether the capture is still too young to say anything about the game's group: a capture is
 // running and no processor in the group has reached kIrqMinSamples. While it holds, the
@@ -557,23 +507,23 @@ inline bool IrqStillCollecting(bool capturing, const std::vector<CoreDpcStat>& c
 inline std::wstring IrqHotCoreSentence(const CoreDpcStat& hottest, int quietCoresInGroup,
                                        int coresInGroup, GameGroupSource src,
                                        const std::wstring& groupMaskName) {
-    std::wstring s = L"CPU " + std::to_wstring(hottest.lp) + L" spent " +
-                     IrqFormatPct(hottest.meanDpcPct) + L"% of the capture on DPCs and " +
-                     IrqFormatPct(hottest.meanIsrPct) + L"% on interrupt service (DPC range " +
-                     IrqFormatPct(hottest.minDpcPct) + L"-" + IrqFormatPct(hottest.maxDpcPct) +
-                     L"% over " + std::to_wstring(hottest.samples) + L" samples). It is in ";
+    std::wstring s = Fmt(IrqHotCoreLeadFmt,
+                         { std::to_wstring(hottest.lp), IrqFormatPct(hottest.meanDpcPct),
+                           IrqFormatPct(hottest.meanIsrPct), IrqFormatPct(hottest.minDpcPct),
+                           IrqFormatPct(hottest.maxDpcPct),
+                           std::to_wstring(hottest.samples) });
     if (!groupMaskName.empty()) s += L"\"" + groupMaskName + L"\", ";
     s += GameGroupPhrase(src);
-    s += L". " + std::to_wstring(quietCoresInGroup) + L" of the " +
-         std::to_wstring(coresInGroup) + L" processors in that group stayed at or under " +
-         IrqFormatPct(kIrqQuietPercent) + L"%.";
+    s += Fmt(IrqHotCoreTailFmt,
+             { std::to_wstring(quietCoresInGroup), std::to_wstring(coresInGroup),
+               IrqFormatPct(kIrqQuietPercent) });
     return s;
 }
 
 inline std::wstring IrqNoHotCoreSentence(const CoreDpcStat& highest) {
-    return L"Nothing in the game's group is above " + IrqFormatPct(kIrqHotPercent) +
-           L"% of interrupt and DPC time together. The highest is CPU " +
-           std::to_wstring(highest.lp) + L" at " + IrqFormatPct(IrqCombinedPct(highest)) + L"%.";
+    return Fmt(IrqNoHotCoreFmt,
+               { IrqFormatPct(kIrqHotPercent), std::to_wstring(highest.lp),
+                 IrqFormatPct(IrqCombinedPct(highest)) });
 }
 
 // The hot processor is real but sits OUTSIDE the group the game was put on. Reported rather
@@ -581,40 +531,38 @@ inline std::wstring IrqNoHotCoreSentence(const CoreDpcStat& highest) {
 inline std::wstring IrqHotCoreOutsideGroupSentence(const CoreDpcStat& hottest,
                                                    GameGroupSource src,
                                                    const std::wstring& groupMaskName) {
-    std::wstring s = L"CPU " + std::to_wstring(hottest.lp) + L" spent " +
-                     IrqFormatPct(hottest.meanDpcPct) + L"% of the capture on DPCs and " +
-                     IrqFormatPct(hottest.meanIsrPct) + L"% on interrupt service. It is NOT in ";
+    std::wstring s = Fmt(IrqHotCoreOutsideLeadFmt,
+                         { std::to_wstring(hottest.lp), IrqFormatPct(hottest.meanDpcPct),
+                           IrqFormatPct(hottest.meanIsrPct) });
     if (!groupMaskName.empty()) s += L"\"" + groupMaskName + L"\", ";
     s += GameGroupPhrase(src);
-    s += L", so it is outside the processors this page would warn about.";
+    s += L(IrqHotCoreOutsideTail);
     return s;
 }
 
 inline std::wstring IrqNoGroupMeasuredSentence(GameGroupSource src,
                                                const std::wstring& groupMaskName) {
-    std::wstring s = L"No processor in ";
+    std::wstring s = L(IrqNoGroupMeasuredLead);
     if (!groupMaskName.empty()) s += L"\"" + groupMaskName + L"\", ";
     s += GameGroupPhrase(src);
-    s += L", returned enough valid samples to report. That is not the same as those "
-         L"processors being idle.";
+    s += L(IrqNoGroupMeasuredTail);
     return s;
 }
 
 inline std::wstring IrqNotMeasuredSentence(ULONG lp) {
-    return L"CPU " + std::to_wstring(lp) + L" - not measured. Fewer than " +
-           std::to_wstring(kIrqMinSamples) +
-           L" valid samples were returned for it. That is not the same as 0.00%.";
+    return Fmt(IrqNotMeasuredFmt,
+               { std::to_wstring(lp), std::to_wstring(kIrqMinSamples) });
 }
 
 // Generated from the capture parameters this page actually used, so a user who runs it gets
 // the same shape of number rather than a command that was true when it was typed.
 inline std::wstring IrqReproductionCommand() {
-    return L"Check this yourself: Get-Counter '\\Processor Information(*)\\% DPC Time',"
-           L"'\\Processor Information(*)\\% Interrupt Time' -SampleInterval 1 -MaxSamples " +
-           std::to_wstring(kIrqCollects) +
-           L" - an instance named \"0,3\" is CPU 3 in processor group 0. This page throws away "
-           L"the first collection, because a rate counter has nothing to compare against yet, "
-           L"and averages the remaining " + std::to_wstring(kIrqCollects - 1) + L".";
+    std::wstring s = L(IrqReproLead);
+    s += std::to_wstring(kIrqCollects);
+    s += L(IrqReproMiddle);
+    s += std::to_wstring(kIrqCollects - 1);
+    s += L(IrqReproTail);
+    return s;
 }
 
 // The caption of the button that starts a new capture. While a capture runs the button is
@@ -622,12 +570,11 @@ inline std::wstring IrqReproductionCommand() {
 // caption counts the usable samples against the same total the reproduction command quotes.
 // The total comes from kIrqCollects, never a typed 7.
 inline std::wstring IrqMeasureButtonText(bool capturing, int samplesSoFar) {
-    if (!capturing) return L"Measure again";
+    if (!capturing) return L(IrqBtnAgain);
     const int total = kIrqCollects - 1;
     if (samplesSoFar < 0) samplesSoFar = 0;
     if (samplesSoFar > total) samplesSoFar = total;
-    return L"Measuring " + std::to_wstring(samplesSoFar) + L" of " + std::to_wstring(total) +
-           L"...";
+    return Fmt(IrqMeasuringFmt, { std::to_wstring(samplesSoFar), std::to_wstring(total) });
 }
 
 // THE IRQ WINDOW'S ELASTIC HEIGHTS. `available` is the client height left after every measured,
@@ -693,7 +640,7 @@ inline IrqHeights IrqSplitHeights(int available, int introH, int minIntro, int m
 
 inline std::wstring IrqGameGroupSentence(GameGroupSource src, const std::wstring& groupMaskName,
                                          ULONG_PTR groupMask) {
-    std::wstring s = L"Measured against ";
+    std::wstring s = L(IrqMeasuredAgainst);
     if (!groupMaskName.empty()) s += L"\"" + groupMaskName + L"\", ";
     s += GameGroupPhrase(src);
     s += L": " + FormatCpuListWithCount(groupMask) + L".";

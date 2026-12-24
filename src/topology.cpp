@@ -8,6 +8,7 @@
 // the CPU brand. That is read with the __cpuid intrinsic - a CPU instruction, not a Win32
 // call and not a global - so ClassifyTopology stays link-clean for the test harness.
 #include "topology.h"
+#include "lang.h"
 
 #include <intrin.h>
 
@@ -587,13 +588,13 @@ void ClassifyTopology(Topology& t) {
     const std::vector<LabeledGroup> groups = BaseGroups(t, t.kind);
 
     if (t.kind == TopologyKind::IntelHybrid && groups.size() >= 2) {
-        t.summary = std::to_wstring((unsigned long long)groups.size()) + L" core types: ";
+        t.summary = std::to_wstring((unsigned long long)groups.size()) + L(TopoCoreTypes);
         for (size_t i = 0; i < groups.size(); ++i) {
             if (i != 0) {
                 t.summary += L", ";
             }
             t.summary += std::to_wstring((unsigned long long)groups[i].lpCount);
-            t.summary += (i == 0) ? L" logical processors are " : L" are ";
+            t.summary += (i == 0) ? L(TopoLogicalProcessorsAre) : L(TopoAre);
             t.summary += groups[i].label;
         }
         t.summary += L".";
@@ -601,14 +602,14 @@ void ClassifyTopology(Topology& t) {
         t.defaultHeavyMask = groups[1].label;
     } else if ((t.kind == TopologyKind::AmdAsymmetricCache ||
                 t.kind == TopologyKind::MultiCcdSymmetric) && groups.size() >= 2) {
-        t.summary = std::to_wstring((unsigned long long)groups.size()) + L" core groups: ";
+        t.summary = std::to_wstring((unsigned long long)groups.size()) + L(TopoCoreGroups);
         for (size_t i = 0; i < groups.size(); ++i) {
             if (i != 0) {
                 t.summary += L", ";
             }
             t.summary += std::to_wstring((unsigned long long)groups[i].lpCount);
             if (i == 0) {
-                t.summary += L" logical processors";
+                t.summary += L(TopoLogicalProcessors);
             }
             const std::wstring sz = FormatCacheSize(groups[i].l3Bytes);
             if (!sz.empty()) {

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "config.h"
+#include "lang.h"
 #include "topology.h"
 
 namespace cd {
@@ -39,7 +40,7 @@ inline std::wstring TrimMaskName(const std::wstring& raw) {
 // kMaskItemAdd). Reserving the name is the second belt: a config written by hand, or by a build
 // older than this one, can still contain a mask called "Add mask...", and the item-data test is
 // what keeps THAT mask distinguishable from the action.
-inline const wchar_t* const kAddMaskEntryCaption = L"Add mask...";
+inline std::wstring AddMaskEntryCaption() { return L(LblAddMask); }
 
 enum class MaskNameProblem {
     None,                 // acceptable
@@ -79,7 +80,7 @@ inline MaskNameProblem ValidateNewMaskName(const std::wstring& raw,
     // not the user's to take. ReservedDerivedName rather than a new problem code: the meaning
     // the caller has to convey - "that name belongs to Game Optimizer, choose another" - is
     // exactly what that code already means, and every existing switch already handles it.
-    if (IEquals(kAddMaskEntryCaption, name)) return MaskNameProblem::ReservedDerivedName;
+    if (IEquals(AddMaskEntryCaption(), name)) return MaskNameProblem::ReservedDerivedName;
     for (const Mask& mask : derivedForThisMachine) {
         if (IEquals(mask.name, name)) return MaskNameProblem::ReservedDerivedName;
     }

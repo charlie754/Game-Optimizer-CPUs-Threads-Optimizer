@@ -3,37 +3,30 @@
 
 #include <string>
 
+#include "lang.h"
 #include "util.h"
 
 namespace cd {
 
 inline std::wstring FormatGameModeEnvironmentStatus(GameModeState state) {
     switch (state) {
-        case GameModeState::On:
-            return L"Windows Game Mode: On";
-        case GameModeState::Off:
-            return L"Windows Game Mode: Off";
-        default:
-            return L"Windows Game Mode: Not determinable";
+        case GameModeState::On:            return L(EnvGameModeOn);
+        case GameModeState::Off:           return L(EnvGameModeOff);
+        default:                           return L(EnvGameModeNotDeterminable);
     }
 }
 
 inline const wchar_t* AmdVCacheComponentStateText(AmdVCacheServiceState state) {
     switch (state) {
-        case AmdVCacheServiceState::NotInstalled:
-            return L"Not installed";
-        case AmdVCacheServiceState::InstalledButStopped:
-            return L"Installed but stopped";
-        case AmdVCacheServiceState::Running:
-            return L"Running";
-        default:
-            return L"Not determinable";
+        case AmdVCacheServiceState::NotInstalled:     return L(EnvAmdVCacheNotInstalled);
+        case AmdVCacheServiceState::InstalledButStopped: return L(EnvAmdVCacheInstalledStopped);
+        case AmdVCacheServiceState::Running:          return L(EnvAmdVCacheRunning);
+        default:                                      return L(EnvAmdVCacheNotDeterminable);
     }
 }
 
 inline std::wstring FormatAmdVCacheEnvironmentStatus(AmdVCacheServiceState state) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer: ") +
-           AmdVCacheComponentStateText(state);
+    return std::wstring(L(EnvVCachePrefix)) + AmdVCacheComponentStateText(state);
 }
 
 // ONLY THE SERVICE IS REPORTED, AND THE OMISSION OF THE DRIVER IS DELIBERATE - do not
@@ -49,7 +42,7 @@ inline std::wstring FormatAmdVCacheEnvironmentStatus(AmdVCacheServiceState state
 // word "service" read as one phrase, and "service" appears exactly once.
 inline std::wstring FormatAmdVCacheComponentsEnvironmentStatus(
     AmdVCacheServiceState serviceState) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer service (amd3dvcacheSvc): ") +
+    return std::wstring(L(EnvVCacheServicePrefix)) +
            AmdVCacheComponentStateText(serviceState);
 }
 
@@ -57,20 +50,17 @@ inline std::wstring FormatAmdVCacheComponentsEnvironmentStatus(
 // can skip the row entirely rather than showing a placeholder.
 inline std::wstring FormatVCacheRestoreHint(int originalStart) {
     if (originalStart < 0) return {};
-    return L"Game Optimizer recorded this driver's original Start value as " +
-           std::to_wstring(originalStart) +
-           L". Turn this setting off before deleting the app's settings folder, or that value is "
-           L"lost and the driver stays disabled.";
+    return F(EnvVCacheRestoreHint, std::to_wstring(originalStart));
 }
 
 inline const wchar_t* ServiceStartTypeText(int startValue) {
     switch (startValue) {
-        case 0: return L"Boot";
-        case 1: return L"System";
-        case 2: return L"Automatic";
-        case 3: return L"Manual";
-        case 4: return L"Disabled";
-        default: return L"Not determinable";
+        case 0: return L(EnvStartBoot);
+        case 1: return L(EnvStartSystem);
+        case 2: return L(EnvStartAutomatic);
+        case 3: return L(EnvStartManual);
+        case 4: return L(EnvStartDisabled);
+        default: return L(EnvStartNotDeterminable);
     }
 }
 
@@ -84,9 +74,9 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
     const wchar_t* component, const wchar_t* serviceName,
     AmdVCacheServiceState state, int configuredStart) {
     std::wstring line = std::wstring(component) + L" (" + serviceName + L"): " +
-                        AmdVCacheComponentStateText(state) + L", start type " +
+                        AmdVCacheComponentStateText(state) + L(EnvStartTypeWord) +
                         ServiceStartTypeText(configuredStart);
-    if (AmdVCacheRestartRequired(state, configuredStart)) line += L" - restart required";
+    if (AmdVCacheRestartRequired(state, configuredStart)) line += L(EnvRestartRequired);
     return line;
 }
 
@@ -96,14 +86,15 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
 // build, which is why the composition lives here where a test can see it.
 inline std::wstring FormatAmdVCacheServiceEnvironmentLine(AmdVCacheServiceState state,
                                                           int configuredStart) {
-    return std::wstring(L"AMD 3D V-Cache Performance Optimizer ") +
-           FormatAmdVCacheComponentEnvironmentLine(L"service", L"amd3dvcacheSvc", state,
-                                                   configuredStart);
+    std::wstring line = std::wstring(L(EnvVCacheServicePrefix)) +
+                        AmdVCacheComponentStateText(state) + L(EnvStartTypeWord) +
+                        ServiceStartTypeText(configuredStart);
+    if (AmdVCacheRestartRequired(state, configuredStart)) line += L(EnvRestartRequired);
+    return line;
 }
 
 inline std::wstring AmdVCacheRunningEffectText() {
-    return L"It normally parks the non-cache CCD while a game is running. While that CCD "
-           L"is parked, a background mask pointing at it is effectively inert.";
+    return L(EnvVCacheRunningEffect);
 }
 
 }  // namespace cd

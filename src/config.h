@@ -120,6 +120,10 @@ struct Config {
     // True here also keeps the warning for older configs that have no preference key yet.
     bool showVCacheWarning = true;
 
+    // UI language. 0 = English, 1 = Russian, -1 = follow the system UI language (default).
+    // Stored in [general] as "language". See lang.cpp DetectSystemLanguage / SetLanguage.
+    int language = -1;
+
     // BACKGROUND GAME PAUSE timings, [general] section, always written on save:
     //   pause_delay_ms          - default 1500, clamped to 0..60000 by ValidateAndRepair. How
     //                             long another governed game must hold the foreground

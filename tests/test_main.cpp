@@ -1,4 +1,4 @@
-﻿// Game Optimizer - unit-test harness.
+// Game Optimizer - unit-test harness.
 //
 // Every expectation in this file is written from the header comments in src\topology.h,
 // src\config.h, src\engine.h and src\procwatch.h. No implementation .cpp was read while
@@ -4352,7 +4352,7 @@ void Test_V10_AddMaskCaptionIsNotAValidMaskName() {
     // THE CONSTANT ITSELF, not a copy of its text. A literal-only test keeps passing after
     // someone rewords the row, which is the exact drift the shared constant exists to prevent -
     // so the caption is asserted both ways, and the pair fails the day they stop agreeing.
-    CHECK(v(cd::kAddMaskEntryCaption) == reserved);
+    CHECK(v(cd::AddMaskEntryCaption().c_str()) == reserved);
     CHECK(v(L"Add mask...") == reserved);
     // Case-insensitively: FindMask, the merge and every other name comparison in this program
     // use IEquals, so "add mask..." and "Add mask..." are one name to all of them.
@@ -4387,8 +4387,8 @@ void Test_V6_TopologyChangedPreservedSentence() {
     // Pinned wording. The sentence is appended to a MessageBox nobody can assert on.
     // v0.5.6: the tab it sends the user to is labelled "CPU Core Map" now, so the sentence names it that way.
     // Read from the tab labels as well, so renaming the tab without these sentences fails here.
-    CHECK(one.find(cd::kSettingsPageLabels[1]) != std::wstring::npos &&
-          three.find(cd::kSettingsPageLabels[1]) != std::wstring::npos);
+    CHECK(one.find(cd::L(cd::kSettingsPageLabels[1])) != std::wstring::npos &&
+          three.find(cd::L(cd::kSettingsPageLabels[1])) != std::wstring::npos);
     CHECK_EQ(one, std::wstring(L"1 custom mask you created was kept, but the processor "
                                L"numbers inside it may now refer to different cores - open "
                                L"the CPU Core Map and check it."));
@@ -5765,7 +5765,7 @@ void Test_Z12_InfoIconTooltipWording() {
     // so the sentence carries no direction word and no "second GPU" (the tab also offers the
     // main GPU), and those are checked here so a later rewording cannot bring them back.
     // Read from the tab labels themselves, so renaming the tab without the sentence fails here.
-    CHECK(tip.find(cd::kSettingsPageLabels[2]) != std::wstring::npos);
+    CHECK(tip.find(cd::L(cd::kSettingsPageLabels[2])) != std::wstring::npos);
     CHECK(tip.find(L"below") == std::wstring::npos && tip.find(L"above") == std::wstring::npos &&
           tip.find(L"second GPU") == std::wstring::npos);
     // AND NO DIGIT. The string is registered once as a process-lifetime static, so a count
@@ -5791,7 +5791,7 @@ void Test_Z11_VCacheActiveRow() {
     // "Settings"; the sentence must name the tab exactly as kSettingsPageLabels[3] reads.
     CHECK(cd::AmdVCacheActiveWarningText().find(L"in Settings") != std::wstring::npos);
     {
-        const std::wstring tail = std::wstring(L"in ") + cd::kSettingsPageLabels[3];
+        const std::wstring tail = std::wstring(L"in ") + cd::L(cd::kSettingsPageLabels[3]);
         const std::wstring warn = cd::AmdVCacheActiveWarningText();
         CHECK(warn.size() >= tail.size() &&
               warn.compare(warn.size() - tail.size(), tail.size(), tail) == 0);
@@ -9264,11 +9264,11 @@ void Test_AJ_GpuPolicy() {
         // the Settings tabs, in page order. settings.cpp is not in this build, so settings_pages.h is the only
         // place a test can see them; the tab bar, its fallback buttons and the page headings all read that array.
         CHECK_EQ(sizeof(cd::kSettingsPageLabels) / sizeof(cd::kSettingsPageLabels[0]), static_cast<size_t>(4));
-        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[0]), std::wstring(L"Profiles"));
-        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[1]), std::wstring(L"CPU Core Map"));
-        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[2]), std::wstring(L"GPU Assignment"));
+        CHECK_EQ(std::wstring(cd::L(cd::kSettingsPageLabels[0])), std::wstring(L"Profiles"));
+        CHECK_EQ(std::wstring(cd::L(cd::kSettingsPageLabels[1])), std::wstring(L"CPU Core Map"));
+        CHECK_EQ(std::wstring(cd::L(cd::kSettingsPageLabels[2])), std::wstring(L"GPU Assignment"));
         // founder decision 2026-12-06, "Rename to Settings"
-        CHECK_EQ(std::wstring(cd::kSettingsPageLabels[3]), std::wstring(L"Settings"));
+        CHECK_EQ(std::wstring(cd::L(cd::kSettingsPageLabels[3])), std::wstring(L"Settings"));
     }
 
     Case("AJ39 a refresh of the tab keeps a tick only for the same program, GPU and row, and says a leftover record once");

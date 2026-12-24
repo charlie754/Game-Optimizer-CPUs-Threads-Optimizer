@@ -21,6 +21,7 @@
 // Colours, radii and fonts all come from theme.h; nothing here reaches for a system colour,
 // because the surrounding dashboard is dark and COLOR_WINDOW is not.
 #include "ui.h"
+#include "lang.h"
 #include "theme.h"
 #include "topology.h"
 #include "util.h"
@@ -158,7 +159,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
     const size_t n = t.domains.size();
     std::vector<std::wstring> out(n);
     if (n == 0) return out;
-    if (n == 1) { out[0] = L"All cores"; return out; }
+    if (n == 1) { out[0] = L(CoreMapAllCores); return out; }
 
     if (t.kind == TopologyKind::IntelHybrid) {
         std::vector<int> cls(n, 0);
@@ -176,11 +177,11 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
             if (best < lo) lo = best;
         }
         for (size_t i = 0; i < n; ++i) {
-            if (cls[i] == hi)      out[i] = L"P-cores";
-            else if (cls[i] == lo) out[i] = L"E-cores";
+            if (cls[i] == hi)      out[i] = L(CoreMapPCores);
+            else if (cls[i] == lo) out[i] = L(CoreMapECores);
             else {
                 wchar_t b[48];
-                swprintf_s(b, L"Class %d cores", cls[i]);
+                swprintf_s(b, L(CoreMapClassCores), cls[i]);
                 out[i] = b;
             }
         }
@@ -195,12 +196,12 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
         }
         int freqN = 0;
         for (size_t i = 0; i < n; ++i) {
-            if (i == bigAt) { out[i] = L"Cache group"; continue; }
+            if (i == bigAt) { out[i] = L(CoreMapCacheGroup); continue; }
             ++freqN;
-            if (freqN == 1) out[i] = L"Freq group";
+            if (freqN == 1) out[i] = L(CoreMapFreqGroup);
             else {
                 wchar_t b[48];
-                swprintf_s(b, L"Freq %d group", freqN);
+                swprintf_s(b, L(CoreMapFreqGroupN), freqN);
                 out[i] = b;
             }
         }
@@ -218,7 +219,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
         });
         for (size_t k = 0; k < order.size(); ++k) {
             wchar_t b[48];
-            swprintf_s(b, L"CCD%d", static_cast<int>(k));
+            swprintf_s(b, L(CoreMapCCD), static_cast<int>(k));
             out[order[k]] = b;
         }
         return out;
@@ -226,7 +227,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
 
     for (size_t i = 0; i < n; ++i) {
         wchar_t b[48];
-        swprintf_s(b, L"Domain %lu", static_cast<unsigned long>(t.domains[i].index));
+        swprintf_s(b, L(CoreMapDomain), static_cast<unsigned long>(t.domains[i].index));
         out[i] = b;
     }
     return out;
@@ -400,7 +401,7 @@ void Layout(HWND h, State* st, int depth) {
         if (byGroup) {
             GroupHeader gh;
             wchar_t b[64];
-            swprintf_s(b, L"Processor group %u", static_cast<unsigned>(groupIds[gi]));
+            swprintf_s(b, L(CoreMapPGroup), static_cast<unsigned>(groupIds[gi]));
             gh.text = b;
             gh.r.left = m.pad;
             gh.r.top = y;
@@ -425,9 +426,10 @@ void Layout(HWND h, State* st, int depth) {
             std::sort(lps.begin(), lps.end());
 
             std::wstring head = (d < labels.size() && !labels[d].empty())
-                                    ? labels[d] : std::wstring(L"Cache group");
-            wchar_t cnt[64];
-            swprintf_s(cnt, L" - %d logical processors", static_cast<int>(lps.size()));
+                                    ? labels[d] : std::wstring(L(CoreMapCacheGroup));
+            wchar_t cnt[96];
+            swprintf_s(cnt, L(CoreMapLogicalProcessorsSuffix),
+                       static_cast<int>(lps.size()));
             head += cnt;
             std::wstring l3 = FormatL3(t.domains[d].l3Bytes);
             if (!l3.empty()) { head += L" - "; head += l3; head += L" L3"; }
@@ -447,8 +449,7 @@ void Layout(HWND h, State* st, int depth) {
         if (!orphans.empty()) {
             std::sort(orphans.begin(), orphans.end());
             wchar_t b[96];
-            swprintf_s(b, L"Unassigned - %d logical processors - no cache domain",
-                       static_cast<int>(orphans.size()));
+            swprintf_s(b, L(CoreMapUnassigned), static_cast<int>(orphans.size()));
             BuildPanel(st, m, clientW, y, row, b, false, orphans);
         }
     }
@@ -623,23 +624,41 @@ bool StartsWith(const std::wstring& s, const wchar_t* prefix) {
 
 // Cache domain blue, frequency domain violet - so the two families separate at a glance.
 // The pill still spells the family out, because hue alone is not an affordance.
+// Longest prefix of a translated template before its first '%' placeholder, so a StartsWith
+// test keeps working in both languages (e.g. "Class " / "Ядра класса ", "Domain " / "Домен ").
+std::wstring TemplatePrefix(const wchar_t* tmpl) {
+    std::wstring s(tmpl);
+    const size_t at = s.find(L'%');
+    if (at != std::wstring::npos) s.resize(at);
+    return s;
+}
+
 DomainTag TagFor(const std::wstring& name, bool selectable) {
     const theme::Palette& p = theme::P();
     DomainTag t;
     t.fg = p.textOnAccent;
     t.bg = p.cacheDomain;
     if (!selectable) {
-        t.text = L"no domain";
+        t.text = L(CoreMapTagNoDomain);
         t.bg = p.cardBgAlt;
         t.fg = p.textDim;
-    } else if (StartsWith(name, L"Cache"))      { t.text = L"cache";  t.bg = p.cacheDomain; }
-    else if (StartsWith(name, L"Freq"))         { t.text = L"freq";   t.bg = p.freqDomain; }
-    else if (StartsWith(name, L"P-core"))       { t.text = L"perf";   t.bg = p.cacheDomain; }
-    else if (StartsWith(name, L"E-core"))       { t.text = L"eff";    t.bg = p.freqDomain; }
-    else if (StartsWith(name, L"Class"))        { t.text = L"class";  t.bg = p.freqDomain; }
-    else if (StartsWith(name, L"CCD"))          { t.text = L"ccd";    t.bg = p.cacheDomain; }
-    else if (StartsWith(name, L"All"))          { t.text = L"all";    t.bg = p.cacheDomain; }
-    else                                        { t.text = L"domain"; t.bg = p.cacheDomain; }
+    } else if (StartsWith(name, L(CoreMapCacheGroup))) {
+        t.text = L(CoreMapTagCache); t.bg = p.cacheDomain;
+    } else if (StartsWith(name, L(CoreMapFreqGroup))) {
+        t.text = L(CoreMapTagFreq);  t.bg = p.freqDomain;
+    } else if (StartsWith(name, L(CoreMapPCores))) {
+        t.text = L(CoreMapTagPerf);  t.bg = p.cacheDomain;
+    } else if (StartsWith(name, L(CoreMapECores))) {
+        t.text = L(CoreMapTagEff);   t.bg = p.freqDomain;
+    } else if (StartsWith(name, TemplatePrefix(L(CoreMapClassCores)).c_str())) {
+        t.text = L(CoreMapTagClass); t.bg = p.freqDomain;
+    } else if (StartsWith(name, L"CCD")) {
+        t.text = L(CoreMapTagCcd);   t.bg = p.cacheDomain;
+    } else if (StartsWith(name, L(CoreMapAllCores))) {
+        t.text = L(CoreMapTagAll);   t.bg = p.cacheDomain;
+    } else {
+        t.text = L(CoreMapTagDomain); t.bg = p.cacheDomain;
+    }
     // Dark text on the bright domain fills, as on every pill (founder decision 2026-12-06).
     if (selectable) t.fg = theme::PillTextOn(t.bg);
     return t;
@@ -805,14 +824,14 @@ void PaintContent(HDC dc, HWND h, State* st, const RECT& rc) {
     title.left += m.indent;
     title.right = IMax(title.left, title.right - m.indent);
     title.bottom = title.top + m.legendLineH;
-    theme::DrawText(dc, title, L"Legend", Font::UiSmall, dpi, pal.textSecondary,
+    theme::DrawText(dc, title, L(CoreMapLegend), Font::UiSmall, dpi, pal.textSecondary,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     static const wchar_t* kLegend[4] = {
-        L"Selected - filled and ringed",
-        L"Not selected - outlined only",
-        L"Parked by Windows - diagonal hatch (a mask over parked cores does nothing)",
-        L"Excluded or absent - dimmed and struck through"
+        L(CoreMapLegendSelected),
+        L(CoreMapLegendNotSelected),
+        L(CoreMapLegendParked),
+        L(CoreMapLegendExcluded)
     };
     for (int i = 0; i < 4; ++i) {
         RECT row;
@@ -840,12 +859,12 @@ void PaintContent(HDC dc, HWND h, State* st, const RECT& rc) {
 }
 
 std::wstring BuildReadout(State* st) {
-    if (!st->topo) return std::wstring(L"No topology");
+    if (!st->topo) return std::wstring(L(CoreMapNoTopology));
     if (st->hover < 0 || st->hover >= static_cast<int>(st->cells.size())) {
-        return std::wstring(L"Hover a cell for details");
+        return std::wstring(L(CoreMapHoverCell));
     }
     const MapCell& c = st->cells[st->hover];
-    if (!c.present) return std::wstring(L"Absent - no logical processor here");
+    if (!c.present) return std::wstring(L(CoreMapAbsentCell));
 
     const CpuSetEntry* e = FindByLp(*st->topo, c.lp);
     ULONG core = e ? e->CoreIndex : c.coreIndex;
@@ -854,14 +873,14 @@ std::wstring BuildReadout(State* st) {
     if (d != static_cast<size_t>(-1)) l3 = st->topo->domains[d].l3Bytes;
 
     std::wstring l3s = FormatL3(l3);
-    if (l3s.empty()) l3s = L"unknown";
+    if (l3s.empty()) l3s = L(CoreMapReadoutUnknown);
 
     wchar_t buf[256];
-    swprintf_s(buf, L"LP %lu - core %lu - L3 %s - parked: %s",
+    swprintf_s(buf, L(CoreMapReadoutFormat),
                static_cast<unsigned long>(c.lp),
                static_cast<unsigned long>(core),
                l3s.c_str(),
-               IsParked(st, c.lp) ? L"yes" : L"no");
+               IsParked(st, c.lp) ? L(CoreMapReadoutYes) : L(CoreMapReadoutNo));
     return std::wstring(buf);
 }
 
@@ -886,7 +905,7 @@ void OnPaint(HWND h, State* st) {
     const int viewH = IMax(0, ht - m.readoutH);
 
     if (!st->topo || st->topo->entries.empty()) {
-        theme::DrawText(mem, all, L"No CPU topology available.", Font::UiBody, st->dpi,
+        theme::DrawText(mem, all, L(CoreMapNoTopology), Font::UiBody, st->dpi,
                         pal.textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else {
         int saved = SaveDC(mem);
