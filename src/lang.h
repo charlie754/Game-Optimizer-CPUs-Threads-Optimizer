@@ -282,6 +282,13 @@ enum StringId {
     CoreMapReadoutUnknown,       // "unknown"
     CoreMapReadoutYes, CoreMapReadoutNo, // "yes" / "no"
 
+    // ---- topology.cpp: summary line -----------------------------------------
+    TopoCoreTypes,          // " core types: "
+    TopoLogicalProcessorsAre, // " logical processors are "
+    TopoAre,                // " are "
+    TopoCoreGroups,         // " core groups: "
+    TopoLogicalProcessors,  // " logical processors"
+
     // ---- gameprompt.cpp -----------------------------------------------------
     PromptTitle,                 // "Optimize CPU for this game?"
     PromptBodyPrefix,            // "Game Optimizer can put "

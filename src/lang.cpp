@@ -300,6 +300,11 @@ const wchar_t* kEn[] = {
     L"LP %lu - core %lu - L3 %s - parked: %s",  // CoreMapReadoutFormat
     L"unknown",                         // CoreMapReadoutUnknown
     L"yes", L"no",                      // CoreMapReadoutYes, CoreMapReadoutNo
+    L" core types: ",                   // TopoCoreTypes
+    L" logical processors are ",        // TopoLogicalProcessorsAre
+    L" are ",                           // TopoAre
+    L" core groups: ",                  // TopoCoreGroups
+    L" logical processors",             // TopoLogicalProcessors
 
     // ---- gameprompt.cpp -----------------------------------------------------
     L"Optimize CPU for this game?",     // PromptTitle
@@ -986,7 +991,7 @@ const wchar_t* kRu[] = {
 
     // ---- settings_pages.h ---------------------------------------------------
     L"Профили",                          // TabProfiles
-    L"Ядро CPU - карта",                 // TabCoreMap
+    L"Карта ядер CPU",                   // TabCoreMap
     L"Назначение GPU",                   // TabGpuAssignment
     L"Настройки",                        // TabSettings
 
@@ -1004,7 +1009,7 @@ const wchar_t* kRu[] = {
 
     // ---- settings.cpp: page labels ------------------------------------------
     L"Профили",                          // PageProfiles
-    L"Ядро CPU - карта",                 // PageCoreMap
+    L"Карта ядер CPU",                   // PageCoreMap
     L"Назначение GPU",                   // PageGpuAssignment
     L"Настройки",                        // PageSettings
 
@@ -1061,7 +1066,7 @@ const wchar_t* kRu[] = {
     L"Режим игр Windows включён. На многочиповом процессоре AMD он применяет глобальное предпочтение чипа кэша к той игре, которую сам решит. Это не для каждой игры, и оно конкурирует с масками Game Optimizer. Если ваша игра окажется не на том чипе, проверьте это сначала.",  // WarnGameModeActionable
     L"Режим игр Windows включён. У этого процессора один домен кэша, поэтому у Режима игр нет предпочтения чипа кэша здесь и он не конкурирует с Game Optimizer.",  // WarnGameModeSingleDomain
     L"Предупреждение - активен AMD 3D V-Cache. Игра не будет полностью оптимизирована. Пожалуйста, выключите его в Настройках",  // AmdVCacheActiveWarning
-    L"Ничего, что Game Optimizer попытался переместить, не было отказано. Он работает без повышения прав умышленно; процесс, к которому нет доступа, будет назван здесь, а не пропущен молча.",  // BlockedProcessesNone
+    L"Ничего из того, что Game Optimizer попытался переместить, не было отказано. Он работает без повышения прав умышленно; процесс, к которому нет доступа, будет назван здесь, а не пропущен молча.",  // BlockedProcessesNone
     L"Заблокировано (отказано в доступе), %s процессов в %s приложениях: %s. Это привилегированные или защищённые процессы; им не была применена маска.",  // BlockedProcessesLine
     L"Экстремальный режим также запросил %s для %s",  // ExtremeSweptLineHead
     L"; %s не применено",                // ExtremeSweptLineTail
@@ -1186,6 +1191,11 @@ const wchar_t* kRu[] = {
     L"ЛП %lu - ядро %lu - кэш L3 %s - припарковано: %s",  // CoreMapReadoutFormat
     L"неизвестно",                       // CoreMapReadoutUnknown
     L"да", L"нет",                       // CoreMapReadoutYes, CoreMapReadoutNo
+    L" типа ядер: ",                    // TopoCoreTypes
+    L" логических процессоров — ",     // TopoLogicalProcessorsAre
+    L", ",                              // TopoAre
+    L" групп ядер: ",                   // TopoCoreGroups
+    L" логических процессоров",         // TopoLogicalProcessors
 
     // ---- gameprompt.cpp -----------------------------------------------------
     L"Оптимизировать CPU для этой игры?",  // PromptTitle
