@@ -26,6 +26,7 @@
 
 #include "ui.h"
 #include "bgpause_text.h"
+#include "lang.h"
 #include "util.h"
 #include "applier.h"
 #include "config.h"
@@ -219,14 +220,6 @@ bool FocusInputBoxAt(HWND edit, const RECT& box, LPARAM lp) {
     return true;
 }
 
-// THE SEARCH BOX'S PLACEHOLDER (Council round 2, 2026-12-06). The search EDIT now sits inside
-// a painted input box, so the spot the placeholder goes is the EDIT's own and the parent cannot
-// paint there. The old route did, from an unclipped GetDCEx after EndPaint, and filled the
-// whole box with inputBg - over whatever had been typed. The EDIT draws it itself instead,
-// after its own paint, only while it is empty and unfocused, so it never sits behind a caret.
-// The focus change repaints the EDIT so the placeholder comes and goes with the caret. It is
-// drawn in the EDIT's OWN font (Council round 3): the EDIT is sized to that font's height, so
-// a taller face would be clipped, and it starts exactly where typed text will.
 constexpr UINT_PTR kSearchSubclassId = 4;
 constexpr wchar_t kSearchPlaceholder[] = L"Search games...";
 
@@ -241,7 +234,7 @@ void DrawSearchPlaceholder(HWND h, HDC dc) {
     const HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     const COLORREF oldColour = SetTextColor(dc, theme::P().textDim);
-    ::DrawTextW(dc, kSearchPlaceholder, -1, &rc,
+    ::DrawTextW(dc, L(PickerSearchPlaceholder), -1, &rc,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SetTextColor(dc, oldColour);
     SetBkMode(dc, oldMode);
@@ -498,8 +491,8 @@ void PickerFill(PickerState* st, DWORD keepPid) {
     wchar_t hint[160];
     wsprintfW(hint,
               st->haveCpu
-                  ? L"%d of %d processes shown, busiest first. CPU%% is machine-wide."
-                  : L"%d of %d processes shown. CPU%% appears after the first refresh.",
+                  ? L(PickerHintWithCpu)
+                  : L(PickerHintNoCpu),
               static_cast<int>(st->shown.size()), static_cast<int>(st->all.size()));
     SetWindowTextW(st->hHint, hint);
 }
@@ -691,7 +684,7 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // window uses. Everything inside is painted below.
             theme::ApplyDarkFrame(hwnd);
 
-            st->hFilterLabel = Mk(hwnd, L"STATIC", L"Filter:", SS_LEFT, -1);
+            st->hFilterLabel = Mk(hwnd, L"STATIC", L(PickerFilterLabel), SS_LEFT, -1);
             // No WS_EX_CLIENTEDGE on either of these: that edge is drawn by the theme engine
             // in the OS light/dark preference and no documented call recolours it, so it left
             // a pale rectangle around a dark control. PickerFrameChild draws ours instead.
@@ -705,8 +698,8 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // be both - the same trade the Settings window's OK button makes. Enter still
             // reaches IDOK: IsDialogMessageW falls back to it when the window reports no
             // default id, and RunModalLoop calls IsDialogMessageW on every message.
-            st->hOk = Mk(hwnd, L"BUTTON", L"Select", BS_OWNERDRAW | WS_TABSTOP, IDOK);
-            st->hCancel = Mk(hwnd, L"BUTTON", L"Cancel", BS_OWNERDRAW | WS_TABSTOP,
+            st->hOk = Mk(hwnd, L"BUTTON", L(PickerButtonSelect), BS_OWNERDRAW | WS_TABSTOP, IDOK);
+            st->hCancel = Mk(hwnd, L"BUTTON", L(PickerButtonCancel), BS_OWNERDRAW | WS_TABSTOP,
                              IDCANCEL);
 
             ListView_SetExtendedListViewStyle(st->hList,
@@ -724,19 +717,19 @@ LRESULT CALLBACK PickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // report-mode list view is always left-aligned whatever is asked for - which is
             // why CPU% is column 2 and not column 0.
             col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM | LVCF_FMT;
-            wchar_t h0[] = L"PID";
+            LPWSTR h0 = const_cast<LPWSTR>(L(PickerColumnPid));
             col.pszText = h0; col.cx = 60; col.iSubItem = PK_COL_PID;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_PID, &col);
-            wchar_t h1[] = L"Process";
+            LPWSTR h1 = const_cast<LPWSTR>(L(PickerColumnProcess));
             col.pszText = h1; col.cx = 180; col.iSubItem = PK_COL_NAME;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_NAME, &col);
-            wchar_t hc[] = L"CPU";
+            LPWSTR hc = const_cast<LPWSTR>(L(PickerColumnCpu));
             col.pszText = hc; col.cx = 64; col.iSubItem = PK_COL_CPU;
             col.fmt = LVCFMT_RIGHT;
             ListView_InsertColumn(st->hList, PK_COL_CPU, &col);
-            wchar_t h2[] = L"Window title";
+            LPWSTR h2 = const_cast<LPWSTR>(L(PickerColumnTitle));
             col.pszText = h2; col.cx = 260; col.iSubItem = PK_COL_TITLE;
             col.fmt = LVCFMT_LEFT;
             ListView_InsertColumn(st->hList, PK_COL_TITLE, &col);
@@ -907,6 +900,7 @@ enum : int {
     IDC_MAPMASK, IDC_MAPRESET, IDC_MAP,
     IDC_STARTUP, IDC_POLL, IDC_NOTIFY,
     IDC_INSPECT,
+    IDC_LANGUAGE,
     IDC_APPLY
 };
 
@@ -1307,6 +1301,7 @@ struct SettingsState {
     // core map - exactly one of the two is ever non-null.
     HWND hGpuHdr = nullptr, hGpuPanel = nullptr, hGpuFail = nullptr;
     HWND hGenHdr = nullptr, hStartup = nullptr, hNotify = nullptr;
+    HWND hLanguage = nullptr, hLanguageCombo = nullptr;
     // The checkbox carries no description paragraph - the operator removed it. Its caption
     // says what it does; the removed text repeated that and added driver detail that misled.
     HWND hVCacheManage = nullptr, hVCacheRestore = nullptr;
@@ -1764,7 +1759,7 @@ void FillMaskCombo(HWND combo, const Config& c, const std::wstring& select,
     }
     if (withAddEntry) {
         const LRESULT item = SendMessageW(combo, CB_ADDSTRING, 0,
-                                          reinterpret_cast<LPARAM>(kAddMaskEntryCaption));
+                                          reinterpret_cast<LPARAM>(AddMaskEntryCaption().c_str()));
         if (item >= 0)
             SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(item), kMaskItemAdd);
     }
@@ -2638,18 +2633,17 @@ bool RefreshAutoPinStatus(SettingsState* st) {
             line = AutoPinSupersededByExtremeText();
         } else if (!IsChecked(st->hAutoPin)) {
             want = AutoPinState::Off;
-            line = L"Auto-pin is off for this profile, so nothing is moved automatically.";
+            line = L(StatusAutoPinOff);
         } else if (!IsChecked(st->hEnabled)) {
             want = AutoPinState::Waiting;
-            line = L"Waiting - this profile is turned off, so the rule never runs.";
+            line = L(StatusAutoPinProfileOff);
         } else if (Trim(p.game).empty()) {
             want = AutoPinState::Waiting;
-            line = L"Waiting - no game executable is set for this profile, so the rule can "
-                   L"never match anything.";
+            line = L(StatusAutoPinNoGame);
         } else {
             if (s.paused) {
                 want = AutoPinState::Paused;
-                line = L"Paused - Game Optimizer is paused, so no masks are being applied.";
+                line = L(StatusAutoPinAppPaused);
             } else if (StatusDescribesProfile(s, p)) {
                 if (GameOwnsForeground(s)) {
                     want = AutoPinState::Active;
@@ -2675,12 +2669,10 @@ bool RefreshAutoPinStatus(SettingsState* st) {
                 // Rule 1: the FIRST enabled profile whose game is live wins, so a different
                 // winner means this rule cannot fire even if its own game is running too.
                 want = AutoPinState::Waiting;
-                line = L"Waiting - \"" + s.profileName +
-                       L"\" is the profile Game Optimizer matched, so this rule is not the "
-                       L"one running.";
+                line = F(StatusAutoPinAnotherProfile, s.profileName);
             } else {
                 want = AutoPinState::Waiting;
-                line = L"Waiting - this rule only runs while " + game + L" is running.";
+                line = F(StatusAutoPinWaitingForGame, game);
             }
         }
     }
@@ -2991,6 +2983,7 @@ void StoreGeneralToWork(SettingsState* st) {
     st->work.notifications = IsChecked(st->hNotify);
     st->work.showVCacheWarning = IsChecked(st->hVCacheWarn);
     st->work.setCudaGpu = IsChecked(st->hCudaGpu);
+    st->work.language = static_cast<int>(CurrentLanguage());
     int v = 0;
     if (ParseIntW(Trim(GetText(st->hPoll)), v)) st->work.pollMs = v;
 }
@@ -5164,6 +5157,7 @@ void PageControls(SettingsState* st, int page, HWND* out, int& n) {
     HWND coremap[]  = { st->hMapHdr, st->hTopoText, st->hMapMaskLbl, st->hMapMask,
                         st->hMapReset, st->hMapAdd, st->hMapRemove, st->hMap, st->hMapFail };
     HWND general[]  = { st->hGenHdr, st->hStartup, st->hNotify,
+                        st->hLanguage, st->hLanguageCombo,
                         st->hVCacheManage, st->hVCacheWarn, st->hCudaGpu, st->hPollLbl, st->hPoll,
                         st->hGameModeStatus, st->hVCacheStatus, st->hVCacheRestoreHint,
                         st->hVCacheEffect,
@@ -5574,8 +5568,8 @@ std::wstring PromptAndCreateMask(SettingsState* st, HWND hwnd, const std::wstrin
             // second - it recites a list the typed name is not in, which reads as a bug. The
             // VALIDATOR still owns the decision; this only picks the wording, and it picks it
             // off the same constant the row is built from, so there is nothing here to drift.
-            if (IEquals(TrimMaskName(raw), kAddMaskEntryCaption)) {
-                problem = std::wstring(L"That name belongs to the \"") + kAddMaskEntryCaption +
+            if (IEquals(TrimMaskName(raw), AddMaskEntryCaption())) {
+                problem = std::wstring(L"That name belongs to the \"") + AddMaskEntryCaption() +
                           L"\" entry in the mask lists, so a mask cannot be called it. "
                           L"Choose a different name.";
                 break;
@@ -5788,8 +5782,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // heading to mean anything, and the ellipsis is this app's standing convention
             // for a button that opens a dialog - which this one does (PromptName). The
             // phrase is the operator's own, from the request that removed "Add game...".
-            st->hAdd = Mk(hwnd, L"BUTTON", L"Add profile...",
-                          BS_OWNERDRAW | WS_TABSTOP, IDC_ADD);
+            st->hAdd = Mk(hwnd, L"BUTTON", L(LblAddProfile), BS_OWNERDRAW | WS_TABSTOP, IDC_ADD);
             // The search box is a PLAIN edit inside a painted input box: the frame and the
             // magnifier are PaintSettings' (theme::DrawSearchChrome), the placeholder is the
             // EDIT's own (SearchEditProc).
@@ -5805,9 +5798,9 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                    WS_VSCROLL | WS_TABSTOP,
                                IDC_PROFLIST);
             theme::ApplyDarkScrollbars(st->hProfList);
-            st->hDup = Mk(hwnd, L"BUTTON", L"Duplicate", BS_OWNERDRAW | WS_TABSTOP, IDC_DUP);
-            st->hRem = Mk(hwnd, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, IDC_REMOVE);
-            st->hRen = Mk(hwnd, L"BUTTON", L"Rename", BS_OWNERDRAW | WS_TABSTOP, IDC_RENAME);
+            st->hDup = Mk(hwnd, L"BUTTON", L(LblDuplicate), BS_OWNERDRAW | WS_TABSTOP, IDC_DUP);
+            st->hRem = Mk(hwnd, L"BUTTON", L(LblRemove), BS_OWNERDRAW | WS_TABSTOP, IDC_REMOVE);
+            st->hRen = Mk(hwnd, L"BUTTON", L(LblRename), BS_OWNERDRAW | WS_TABSTOP, IDC_RENAME);
             // Primary, because it inherited the header slot the Primary "Add game..." held and
             // creating a profile is this page's one constructive action. Remove stays Danger.
             SetButtonKind(st->hAdd, theme::ButtonKind::Primary);
@@ -5815,20 +5808,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetButtonKind(st->hRem, theme::ButtonKind::Danger);
             SetButtonKind(st->hRen, theme::ButtonKind::Secondary);
 
-            st->hEditHdr = Mk(hwnd, L"STATIC", L"Selected profile", SS_LEFT, -1);
-            st->hEnabled = Mk(hwnd, L"BUTTON", L"Profile enabled",
+            st->hEditHdr = Mk(hwnd, L"STATIC", L(LblSelectedProfile), SS_LEFT, -1);
+            st->hEnabled = Mk(hwnd, L"BUTTON", L(LblProfileEnabled),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_ENABLED);
 
-            st->hGameLbl = Mk(hwnd, L"STATIC", L"Game:", SS_LEFT, -1);
+            st->hGameLbl = Mk(hwnd, L"STATIC", L(LblGameLabel), SS_LEFT, -1);
             st->hGame = Mk(hwnd, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, IDC_GAME);
-            st->hGamePick = Mk(hwnd, L"BUTTON", L"Pick running...",
+            st->hGamePick = Mk(hwnd, L"BUTTON", L(LblPickRunning),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_GAMEPICK);
-            st->hGameBrowse = Mk(hwnd, L"BUTTON", L"Browse...",
+            st->hGameBrowse = Mk(hwnd, L"BUTTON", L(LblBrowse),
                                  BS_OWNERDRAW | WS_TABSTOP, IDC_GAMEBROWSE);
             SetButtonKind(st->hGamePick, theme::ButtonKind::Secondary);
             SetButtonKind(st->hGameBrowse, theme::ButtonKind::Secondary);
 
-            st->hGameMaskLbl = Mk(hwnd, L"STATIC", L"Game mask:", SS_LEFT, -1);
+            st->hGameMaskLbl = Mk(hwnd, L"STATIC", L(LblGameMaskLabel), SS_LEFT, -1);
             st->hGameMask = Mk(hwnd, L"COMBOBOX", L"",
                                CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                    WS_VSCROLL | WS_TABSTOP,
@@ -5846,20 +5839,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 WS_VSCROLL | WS_TABSTOP,
                             IDC_HEAVY);
             theme::ApplyDarkScrollbars(st->hHeavy);
-            st->hHeavyPick = Mk(hwnd, L"BUTTON", L"Pick running...",
+            st->hHeavyPick = Mk(hwnd, L"BUTTON", L(LblPickRunning),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYPICK);
             // "Browse..." rather than the old "Add...", and it now does what the name says:
             // it opens the exe browser. Operator's request. The id is unchanged so nothing
             // that dispatches on it moves.
-            st->hHeavyAdd = Mk(hwnd, L"BUTTON", L"Browse...",
+            st->hHeavyAdd = Mk(hwnd, L"BUTTON", L(LblBrowse),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYADD);
-            st->hHeavyRem = Mk(hwnd, L"BUTTON", L"Remove",
+            st->hHeavyRem = Mk(hwnd, L"BUTTON", L(LblRemove),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_HEAVYREM);
             SetButtonKind(st->hHeavyPick, theme::ButtonKind::Secondary);
             SetButtonKind(st->hHeavyAdd, theme::ButtonKind::Secondary);
             SetButtonKind(st->hHeavyRem, theme::ButtonKind::Danger);
 
-            st->hHeavyMaskLbl = Mk(hwnd, L"STATIC", L"Heavy mask:", SS_LEFT, -1);
+            st->hHeavyMaskLbl = Mk(hwnd, L"STATIC", L(LblHeavyMaskLabel), SS_LEFT, -1);
             st->hHeavyMask = Mk(hwnd, L"COMBOBOX", L"",
                                 CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                     WS_VSCROLL | WS_TABSTOP,
@@ -5867,7 +5860,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hHeavyMaskWarn = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
             if (st->hHeavyMaskWarn) ShowWindow(st->hHeavyMaskWarn, SW_HIDE);
 
-            st->hAutoPin = Mk(hwnd, L"BUTTON", L"Auto-pin busy background processes",
+            st->hAutoPin = Mk(hwnd, L"BUTTON", L(LblAutoPinCaption),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_AUTOPIN);
             // THE PARAGRAPH IS NOW A TOOLTIP. It said the same three things it always said -
             // see AutoPinInfoTipText - but it no longer costs the card two permanent lines
@@ -5885,10 +5878,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Tab would reach it three stops after the controls it sits beside. It switches to
             // the GPU Assignment tab. SECONDARY, not Primary: this card's one primary action is
             // Add profile, and a second accent button in the same card would compete with it.
-            st->hIsolateGpu = Mk(hwnd, L"BUTTON", L"Optimize assignment of GPUs",
+            st->hIsolateGpu = Mk(hwnd, L"BUTTON", L(LblOpenGpuPanel),
                                  BS_OWNERDRAW | WS_TABSTOP, IDC_ISOLATE_GPU);
             SetButtonKind(st->hIsolateGpu, theme::ButtonKind::Secondary);
-            st->hPctLbl = Mk(hwnd, L"STATIC", L"Pin a process above", SS_LEFT, -1);
+            st->hPctLbl = Mk(hwnd, L"STATIC", L(LblPctLabel), SS_LEFT, -1);
             st->hPct = Mk(hwnd, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
                           IDC_PCT);
             // The live status line. Created empty and hidden; RefreshAutoPinStatus fills it
@@ -5914,8 +5907,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // same card already names the optimizer and what to do about it, and it is the
             // CAUSE rather than the effect. What was removed is one fact told three times.
             st->hExtreme = Mk(hwnd, L"BUTTON",
-                              L"Extreme game mode - move every other process to the "
-                              L"background mask",
+                              L(LblExtremeModeCaption),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_EXTREME);
             st->hExtremeInfo = Mk(hwnd, L"STATIC", L"",
                                   SS_OWNERDRAW | SS_NOTIFY, IDC_EXTREMEINFO);
@@ -5943,20 +5935,20 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hMapHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_COREMAP], SS_LEFT, -1);
             st->hTopoText = Mk(hwnd, L"STATIC", TopologyBlock(*st->topo).c_str(),
                                SS_LEFT, -1);
-            st->hMapMaskLbl = Mk(hwnd, L"STATIC", L"Editing mask:", SS_LEFT, -1);
+            st->hMapMaskLbl = Mk(hwnd, L"STATIC", L(LblEditingMask), SS_LEFT, -1);
             st->hMapMask = Mk(hwnd, L"COMBOBOX", L"",
                               CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
                                   WS_VSCROLL | WS_TABSTOP,
                               IDC_MAPMASK);
-            st->hMapReset = Mk(hwnd, L"BUTTON", L"Reset to detected",
+            st->hMapReset = Mk(hwnd, L"BUTTON", L(LblResetToDetected),
                                BS_OWNERDRAW | WS_TABSTOP, IDC_MAPRESET);
             SetButtonKind(st->hMapReset, theme::ButtonKind::Secondary);
             // The same constant the Profiles page's combo row is built from: the button and the
             // row are the SAME action and must never end up captioned differently.
-            st->hMapAdd = Mk(hwnd, L"BUTTON", kAddMaskEntryCaption,
+            st->hMapAdd = Mk(hwnd, L"BUTTON", L(LblAddMask),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_MAPADD);
             SetButtonKind(st->hMapAdd, theme::ButtonKind::Secondary);
-            st->hMapRemove = Mk(hwnd, L"BUTTON", L"Remove mask",
+            st->hMapRemove = Mk(hwnd, L"BUTTON", L(LblRemoveMask),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_MAPREMOVE);
             SetButtonKind(st->hMapRemove, theme::ButtonKind::Danger);
             EnableWindow(st->hMapRemove, FALSE);   // SelectMapMask enables it per mask
@@ -5977,9 +5969,7 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LogLine(L"[settings] the core map control could not be created "
                         L"(class %s), gle=%lu", kCoreMapClass, gle);
                 st->hMapFail = Mk(hwnd, L"STATIC",
-                                  L"The CPU Core Map could not be created, so the per-core view "
-                                  L"is not available on this page. Everything else here still "
-                                  L"works. See GameOptimizer.log in the config folder.",
+                                  L(CoreMapCreationFailed),
                                   SS_LEFT, -1);
             }
 
@@ -6010,10 +6000,22 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // same class of defect as a control whose label and action name different
             // objects - the user cannot tell whether they are on the page they clicked.
             st->hGenHdr = Mk(hwnd, L"STATIC", kSettingsPageLabels[PAGE_GENERAL], SS_LEFT, -1);
-            st->hStartup = Mk(hwnd, L"BUTTON", L"Start with Windows",
+            st->hStartup = Mk(hwnd, L"BUTTON", L(LblStartWithWindows),
                               BS_AUTOCHECKBOX | WS_TABSTOP, IDC_STARTUP);
-            st->hNotify = Mk(hwnd, L"BUTTON", L"Show notifications",
+            st->hNotify = Mk(hwnd, L"BUTTON", L(LblNotifications),
                              BS_AUTOCHECKBOX | WS_TABSTOP, IDC_NOTIFY);
+            // Язык интерфейса: комбобокс с текущим языком; переключение применяется сразу,
+            // без перезапуска, и сохраняется в config.ini.
+            st->hLanguage = Mk(hwnd, L"STATIC", L(LblLanguage), SS_LEFT, -1);
+            st->hLanguageCombo = Mk(hwnd, L"COMBOBOX", L"",
+                                    CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+                                    IDC_LANGUAGE);
+            SendMessageW(st->hLanguageCombo, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(LangName(Lang::English)));
+            SendMessageW(st->hLanguageCombo, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(LangName(Lang::Russian)));
+            SendMessageW(st->hLanguageCombo, CB_SETCURSEL,
+                         static_cast<WPARAM>(CurrentLanguage() == Lang::Russian ? 1 : 0), 0);
             st->hVCacheManage = Mk(
                 hwnd, L"BUTTON",
                 L"Stop AMD's 3D V-Cache optimizer",
@@ -6162,7 +6164,8 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 // Every CBS_DROPDOWNLIST combo paints itself on the card it sits on, and its
                 // drop-down list gets the dark scrollbar (InstallComboChrome does both).
-                HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask };
+                HWND combos[] = { st->hGameMask, st->hHeavyMask, st->hMapMask,
+                                  st->hLanguageCombo };
                 for (HWND c : combos) theme::InstallComboChrome(c, theme::P().cardBg);
             }
 
@@ -7008,6 +7011,19 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     L"Game Optimizer", MB_OK | MB_ICONWARNING);
                         SetChecked(st->hStartup, GetStartWithWindows());
                         st->work.startWithWindows = GetStartWithWindows();
+                    }
+                    return 0;
+                }
+                case IDC_LANGUAGE: {
+                    const int sel = static_cast<int>(SendMessageW(st->hLanguageCombo,
+                                                                  CB_GETCURSEL, 0, 0));
+                    if (sel >= 0) {
+                        SetLanguage(sel == 1 ? Lang::Russian : Lang::English);
+                        st->work.language = static_cast<int>(CurrentLanguage());
+                        ApplyChanges(st, hwnd);
+                        // The new language takes effect the next time Settings is opened.
+                        // Close this window so the user can reopen it in the new language.
+                        SendMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                     return 0;
                 }

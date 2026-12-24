@@ -28,6 +28,7 @@
 #include "engine.h"
 #include "irq_policy.h"
 #include "irq_probe.h"
+#include "lang.h"
 #include "theme.h"
 #include "topology.h"
 #include "ui.h"
@@ -1027,9 +1028,9 @@ LRESULT CALLBACK IrqProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hDevDetail = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
             st->hAgain = Mk(hwnd, L"BUTTON", IrqMeasureButtonText(false, 0).c_str(),
                             BS_OWNERDRAW | WS_TABSTOP, IDC_IRQ_AGAIN);
-            st->hCopy = Mk(hwnd, L"BUTTON", L"Copy measurement", BS_OWNERDRAW | WS_TABSTOP,
+            st->hCopy = Mk(hwnd, L"BUTTON", L(IrqBtnCopy), BS_OWNERDRAW | WS_TABSTOP,
                            IDC_IRQ_COPY);
-            st->hClose = Mk(hwnd, L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP,
+            st->hClose = Mk(hwnd, L"BUTTON", L(IrqBtnClose), BS_OWNERDRAW | WS_TABSTOP,
                             IDC_IRQ_CLOSE);
 
             SetCtlFont(st->hIntro, theme::Font::UiBody, st->dpi);

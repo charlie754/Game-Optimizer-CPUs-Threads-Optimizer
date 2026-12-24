@@ -499,6 +499,9 @@ bool ParseConfig(const std::wstring& text, Config& out, std::wstring* error) {
                     ParseBoolW(value, out.firstRunDone);
                 } else if (IEquals(key, std::wstring(L"show_vcache_warning"))) {
                     ParseBoolW(value, out.showVCacheWarning);
+                } else if (IEquals(key, std::wstring(L"language"))) {
+                    int v = out.language;
+                    if (ParseIntW(value, v)) out.language = v;
                 } else {
                     known = false;
                 }
@@ -692,6 +695,7 @@ std::wstring SerializeConfig(const Config& c) {
     AppendKv(out, L"vcache_original_start", std::to_wstring(c.vcacheOriginalStart));
     AppendKv(out, L"first_run_done", BoolText(c.firstRunDone));
     AppendKv(out, L"show_vcache_warning", BoolText(c.showVCacheWarning));
+    AppendKv(out, L"language", std::to_wstring(c.language));
     AppendUnknownFor(out, c, std::wstring(kSecGeneral), consumed);
     out += L"\r\n";
 

@@ -57,6 +57,7 @@
 #include <string>
 
 #include "ui.h"
+#include "lang.h"
 #include "theme.h"
 #include "util.h"
 
@@ -142,9 +143,9 @@ HWND g_toast = nullptr;
 
 const wchar_t* ButtonCaption(int i) {
     switch (i) {
-        case BTN_APPLY:  return L"Apply";
-        case BTN_NOTNOW: return L"Not now";
-        case BTN_NEVER:  return L"Never for this game";
+        case BTN_APPLY:  return L(PromptBtnApply);
+        case BTN_NOTNOW: return L(PromptBtnNotNow);
+        case BTN_NEVER:  return L(PromptBtnNever);
         default:         return L"";
     }
 }
@@ -261,15 +262,15 @@ void ToastPaint(HWND hwnd, ToastState* st, HDC dc) {
 
     const theme::Palette& p = theme::P();
 
-    theme::DrawText(dc, st->rcTitle, L"Optimize CPU for this game?",
+    theme::DrawText(dc, st->rcTitle, L(PromptTitle),
                     theme::Font::UiHeading, st->dpi, p.textPrimary,
                     DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
-    std::wstring body = L"Game Optimizer can put ";
+    std::wstring body = L(PromptBodyPrefix);
     body += st->displayName;
-    body += L" on ";
+    body += L(PromptBodyMiddle);
     body += st->maskName;
-    body += L" and keep background apps off those cores.";
+    body += L(PromptBodySuffix);
     theme::DrawText(dc, st->rcBody, body, theme::Font::UiBody, st->dpi, p.textSecondary,
                     DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
 
@@ -508,7 +509,7 @@ void ShowGamePrompt(HWND notify, const std::wstring& exeBaseName,
 
     const std::wstring shownName = displayName.empty() ? exeBaseName : displayName;
     const std::wstring shownMask =
-        maskName.empty() ? std::wstring(L"the game mask") : maskName;
+        maskName.empty() ? L(PromptGameMaskFallback) : maskName;
 
     ToastInit init;
     init.notify      = notify;

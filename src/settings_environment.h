@@ -3,31 +3,25 @@
 
 #include <string>
 
+#include "lang.h"
 #include "util.h"
 
 namespace cd {
 
 inline std::wstring FormatGameModeEnvironmentStatus(GameModeState state) {
     switch (state) {
-        case GameModeState::On:
-            return L"Windows Game Mode: On";
-        case GameModeState::Off:
-            return L"Windows Game Mode: Off";
-        default:
-            return L"Windows Game Mode: Not determinable";
+        case GameModeState::On:            return L(EnvGameModeOn);
+        case GameModeState::Off:           return L(EnvGameModeOff);
+        default:                           return L(EnvGameModeNotDeterminable);
     }
 }
 
 inline const wchar_t* AmdVCacheComponentStateText(AmdVCacheServiceState state) {
     switch (state) {
-        case AmdVCacheServiceState::NotInstalled:
-            return L"Not installed";
-        case AmdVCacheServiceState::InstalledButStopped:
-            return L"Installed but stopped";
-        case AmdVCacheServiceState::Running:
-            return L"Running";
-        default:
-            return L"Not determinable";
+        case AmdVCacheServiceState::NotInstalled:     return L(EnvAmdVCacheNotInstalled);
+        case AmdVCacheServiceState::InstalledButStopped: return L(EnvAmdVCacheInstalledStopped);
+        case AmdVCacheServiceState::Running:          return L(EnvAmdVCacheRunning);
+        default:                                      return L(EnvAmdVCacheNotDeterminable);
     }
 }
 
@@ -57,20 +51,17 @@ inline std::wstring FormatAmdVCacheComponentsEnvironmentStatus(
 // can skip the row entirely rather than showing a placeholder.
 inline std::wstring FormatVCacheRestoreHint(int originalStart) {
     if (originalStart < 0) return {};
-    return L"Game Optimizer recorded this driver's original Start value as " +
-           std::to_wstring(originalStart) +
-           L". Turn this setting off before deleting the app's settings folder, or that value is "
-           L"lost and the driver stays disabled.";
+    return F(EnvVCacheRestoreHint, std::to_wstring(originalStart));
 }
 
 inline const wchar_t* ServiceStartTypeText(int startValue) {
     switch (startValue) {
-        case 0: return L"Boot";
-        case 1: return L"System";
-        case 2: return L"Automatic";
-        case 3: return L"Manual";
-        case 4: return L"Disabled";
-        default: return L"Not determinable";
+        case 0: return L(EnvStartBoot);
+        case 1: return L(EnvStartSystem);
+        case 2: return L(EnvStartAutomatic);
+        case 3: return L(EnvStartManual);
+        case 4: return L(EnvStartDisabled);
+        default: return L(EnvStartNotDeterminable);
     }
 }
 
@@ -86,7 +77,7 @@ inline std::wstring FormatAmdVCacheComponentEnvironmentLine(
     std::wstring line = std::wstring(component) + L" (" + serviceName + L"): " +
                         AmdVCacheComponentStateText(state) + L", start type " +
                         ServiceStartTypeText(configuredStart);
-    if (AmdVCacheRestartRequired(state, configuredStart)) line += L" - restart required";
+    if (AmdVCacheRestartRequired(state, configuredStart)) line += L(EnvRestartRequired);
     return line;
 }
 

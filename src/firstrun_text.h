@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "lang.h"
 #include "topology.h"
 #include "util.h"
 

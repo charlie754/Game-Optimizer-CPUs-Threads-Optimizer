@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "lang.h"
 #include "engine.h"
 #include "config.h"
 #include "games.h"
@@ -84,7 +85,7 @@ EngineStatus CurrentStatus() {
     if (!g_topoOk) {
         EngineStatus st;
         st.paused  = g_cfg.paused;
-        st.tooltip = L"Game Optimizer - CPU topology unavailable, nothing is governed";
+        st.tooltip = L(MsgTopologyUnavailable);
         return st;
     }
     return g_engine.GetStatus();
@@ -692,7 +693,7 @@ int RunBench() {
                L"    max       %.1f us\n\n"
                L"Poll interval is %d ms, so a tick must stay well under that.",
                kRuns, procCount, lo, med, hi, g_cfg.pollMs);
-    MessageBoxW(nullptr, buf, L"Game Optimizer - benchmark", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(nullptr, buf, L(MsgBenchmarkTitle), MB_OK | MB_ICONINFORMATION);
     return 0;
 }
 
@@ -793,8 +794,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             TrayUpdate(CurrentStatus());
             if (g_cfg.notifications) {
                 TrayNotify(kAppTitle, g_cfg.paused
-                                          ? L"Paused. All CPU Set assignments cleared."
-                                          : L"Resumed.");
+                                          ? L(MsgPaused)
+                                          : L(MsgResumed));
             }
             LogLine(L"[main] paused=%d", g_cfg.paused ? 1 : 0);
             return 0;
@@ -806,9 +807,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 LogLine(L"[main] SetStartWithWindows(%d) failed, err=%lu",
                         want ? 1 : 0, GetLastError());
                 MessageBoxW(hwnd,
-                            L"Could not update the Windows startup entry.\n"
-                            L"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run "
-                            L"could not be written.",
+                            L(MsgStartupEntryFailed),
                             kAppTitle, MB_OK | MB_ICONWARNING);
             }
             // Re-read rather than trusting the write: the registry is the source of truth
@@ -1041,7 +1040,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
 
     if (!RegisterAndCreateWindow()) {
         MessageBoxW(nullptr,
-                    L"Game Optimizer could not create its message window and cannot start.",
+                    L(MsgStartupFailureWindow),
                     kAppTitle, MB_OK | MB_ICONERROR);
         CoUninitialize();
         if (hMutex) { ReleaseMutex(hMutex); CloseHandle(hMutex); }
@@ -1066,12 +1065,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
         if (g_cfg.masks.empty() && g_cfg.profiles.empty()) g_cfg = DefaultConfig(g_topo);
     }
 
+    // ---- UI language: system default, honoured override from config.ini --------------
+    // language == 1 means the user picked Russian in Settings; anything else follows the
+    // system UI language. Set before any window or tray text is shown.
+    SetLanguage(g_cfg.language == 1 ? Lang::Russian : DetectSystemLanguage());
+    LogLine(L"[main] UI language: %s", LangName(CurrentLanguage()));
+
     // ---- --bench: measure and leave, no tray icon ---------------------------
     if (opt.bench) {
         int rc = 0;
         if (!g_topoOk) {
             MessageBoxW(nullptr,
-                        L"--bench needs a detected CPU topology, and detection failed.",
+                        L(MsgBenchNeedsTopology),
                         kAppTitle, MB_OK | MB_ICONERROR);
             rc = 2;
         } else {
@@ -1096,9 +1101,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
 
     if (!g_topoOk) {
         std::wstring msg =
-            L"Game Optimizer could not read this machine's CPU topology, so it cannot "
-            L"derive any CPU Set masks.\n\nNothing will be governed. The tray icon stays "
-            L"available so you can open Settings, the log and the config folder.";
+            L(MsgCouldNotReadTopology);
         if (!g_topoError.empty())    msg += L"\n\nDetail: " + g_topoError;
         if (!startupFailure.empty()) msg += L"\n\nDetail: " + startupFailure;
         MessageBoxW(g_hwnd, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
@@ -1111,11 +1114,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
 
         if (topologyChanged) {
             std::wstring msg =
-                L"This machine's CPU layout has changed since Game Optimizer last "
-                L"ran - a BIOS update, a CPU swap or a core-count change will do "
-                L"it.\n\nThe CPU Set masks have been re-derived from the live "
-                L"hardware. Your profiles were kept; check that each one still "
-                L"names the mask you want.";
+                L(MsgTopologyChanged);
             const std::wstring kept = TopologyChangedPreservedSentence(preservedCustomMasks);
             if (!kept.empty()) msg += L"\n\n" + kept;
             MessageBoxW(g_hwnd, msg.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
@@ -1145,14 +1144,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     } catch (const std::exception& e) {
         LogLine(L"[main] engine start failed: %s", Widen(e.what()).c_str());
         MessageBoxW(g_hwnd,
-                    L"Game Optimizer started but its engine could not be started. Nothing "
-                    L"is being governed. See GameOptimizer.log in the config folder.",
+                    L(MsgEngineStartFailure),
                     kAppTitle, MB_OK | MB_ICONERROR);
     } catch (...) {
         LogLine(L"[main] engine start failed: unknown exception");
         MessageBoxW(g_hwnd,
-                    L"Game Optimizer started but its engine could not be started. Nothing "
-                    L"is being governed. See GameOptimizer.log in the config folder.",
+                    L(MsgEngineStartFailure),
                     kAppTitle, MB_OK | MB_ICONERROR);
     }
 

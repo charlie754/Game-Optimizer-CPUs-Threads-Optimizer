@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "lang.h"
 #include "topology.h"      // brings <windows.h>; the same shape mask_edit.h uses
 
 namespace cd {
@@ -622,7 +623,7 @@ inline std::wstring IrqReproductionCommand() {
 // caption counts the usable samples against the same total the reproduction command quotes.
 // The total comes from kIrqCollects, never a typed 7.
 inline std::wstring IrqMeasureButtonText(bool capturing, int samplesSoFar) {
-    if (!capturing) return L"Measure again";
+    if (!capturing) return L(IrqBtnAgain);
     const int total = kIrqCollects - 1;
     if (samplesSoFar < 0) samplesSoFar = 0;
     if (samplesSoFar > total) samplesSoFar = total;

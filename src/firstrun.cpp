@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "ui.h"
+#include "lang.h"
 #include "util.h"
 #include "config.h"
 #include "firstrun_text.h"
@@ -402,15 +403,12 @@ void FillProcList(WizardState* st) {
 void UpdateSelectionLine(WizardState* st) {
     std::wstring s;
     if (st->useExample) {
-        s = L"Selected: the shipped \"Overwatch\" example profile will be enabled. You can "
-            L"edit or delete it in Settings.";
+        s = L(WizardSelectedExample);
     } else if (!st->pickedGame.empty()) {
         // One space before the bracket: three read as a doubled gap (visual gate round 6c).
-        s = L"Selected: " + st->pickedGame +
-            L" (a profile will be created for it, using the recommended masks)";
+        s = F(WizardSelectedGame, st->pickedGame);
     } else {
-        s = L"Nothing selected. Skip is fine - the tray works with zero profiles and simply "
-            L"reads idle until you add one.";
+        s = L(WizardNothingSelected);
     }
     SetWindowTextW(st->hP3Sel, s.c_str());
 }
@@ -430,12 +428,12 @@ void ShowPage(WizardState* st, HWND hwnd) {
     if (st->hP2Open && !st->gameModeWarn) ShowWindow(st->hP2Open, SW_HIDE);
 
     EnableWindow(st->hBack, st->page > 0);
-    SetWindowTextW(st->hNext, st->page == 2 ? L"Finish" : L"Next >");
+    SetWindowTextW(st->hNext, st->page == 2 ? L(WizardBtnFinish) : L(WizardBtnNext));
 
     static const wchar_t* kTitles[3] = {
-        L"Game Optimizer - 1 of 3: What we found",
-        L"Game Optimizer - 2 of 3: Windows Game Mode",
-        L"Game Optimizer - 3 of 3: Pick your first game"
+        L(WizardTitlePage1),
+        L(WizardTitlePage2),
+        L(WizardTitlePage3)
     };
     SetWindowTextW(hwnd, kTitles[st->page]);
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -705,10 +703,10 @@ void PaintWizard(WizardState* st, HDC dc) {
     const int GAPT = theme::Dp(theme::metric::kGapTight, d);
     const int page = (st->page >= 0 && st->page <= 2) ? st->page : 0;
 
-    static const wchar_t* kHead[3] = {
+    const wchar_t* kHead[3] = {
         L"What we found", L"Windows Game Mode", L"Pick your first game"
     };
-    static const wchar_t* kStep[3] = { L"Step 1 of 3", L"Step 2 of 3", L"Step 3 of 3" };
+    const wchar_t* kStep[3] = { L"Step 1 of 3", L"Step 2 of 3", L"Step 3 of 3" };
 
     theme::DrawText(dc, L.title, kHead[page], theme::Font::UiTitle, d, pal.textPrimary,
                     kLineFmt);
@@ -774,10 +772,7 @@ void PaintWizard(WizardState* st, HDC dc) {
                      Page2VCacheTag(st->env));
 
         theme::DrawText(dc, L.p2Note,
-                        // "This wizard", not "Game Optimizer": the environment warning's Stop
-                        // button does stop the V-Cache service when asked (Codex round 6).
-                        L"This wizard never changes either setting, and neither one stops "
-                        L"you continuing.",
+                        L"This wizard never changes either setting, and neither one stops you continuing.",
                         theme::Font::UiSmall, d, pal.textDim,
                         DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
     } else {
@@ -893,9 +888,9 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             st->hP1Masks = Mk(hwnd, L"EDIT", Page1Masks(*st->topo).c_str(),
                               kRoText | WS_TABSTOP, -1);
-            st->hP1Looks = Mk(hwnd, L"BUTTON", L"Looks right",
+            st->hP1Looks = Mk(hwnd, L"BUTTON", L(WizardBtnLooksRight),
                               BS_OWNERDRAW | WS_TABSTOP, IDC_FR_LOOKS);
-            st->hP1Edit = Mk(hwnd, L"BUTTON", L"Let me edit",
+            st->hP1Edit = Mk(hwnd, L"BUTTON", L(WizardBtnLetMeEdit),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_FR_EDIT);
 
             // ---- page 2 ----
@@ -903,7 +898,7 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hP2Gm = Mk(hwnd, L"EDIT",
                            Page2GameModeText(st->env, *st->topo, st->gameModeWarn).c_str(),
                            kRoText | WS_TABSTOP, -1);
-            st->hP2Open = Mk(hwnd, L"BUTTON", L"Open Game Mode settings",
+            st->hP2Open = Mk(hwnd, L"BUTTON", L(WizardBtnOpenGameMode),
                              BS_OWNERDRAW | WS_TABSTOP, IDC_FR_OPENGM);
             st->hP2VCache = Mk(hwnd, L"EDIT", Page2VCacheText(st->env, true).c_str(),
                                kRoText | WS_TABSTOP, -1);
@@ -918,11 +913,11 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->hP3List = Mk(hwnd, WC_LISTVIEWW, L"",
                              LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
                              IDC_FR_LIST);
-            st->hP3Browse = Mk(hwnd, L"BUTTON", L"Browse...", BS_OWNERDRAW | WS_TABSTOP,
+            st->hP3Browse = Mk(hwnd, L"BUTTON", L(WizardBtnBrowse), BS_OWNERDRAW | WS_TABSTOP,
                                IDC_FR_BROWSE);
-            st->hP3Example = Mk(hwnd, L"BUTTON", L"Use the Overwatch example",
+            st->hP3Example = Mk(hwnd, L"BUTTON", L(WizardBtnUseExample),
                                 BS_OWNERDRAW | WS_TABSTOP, IDC_FR_EXAMPLE);
-            st->hP3Skip = Mk(hwnd, L"BUTTON", L"Skip", BS_OWNERDRAW | WS_TABSTOP,
+            st->hP3Skip = Mk(hwnd, L"BUTTON", L(WizardBtnSkip), BS_OWNERDRAW | WS_TABSTOP,
                              IDC_FR_SKIP);
             st->hP3Sel = Mk(hwnd, L"STATIC", L"", SS_LEFT, -1);
 
@@ -954,9 +949,9 @@ LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             theme::InstallDarkListHeader(st->hP3List);
 
             // ---- footer ----
-            st->hBack = Mk(hwnd, L"BUTTON", L"< Back", BS_OWNERDRAW | WS_TABSTOP,
+            st->hBack = Mk(hwnd, L"BUTTON", L(WizardBtnBack), BS_OWNERDRAW | WS_TABSTOP,
                            IDC_FR_BACK);
-            st->hNext = Mk(hwnd, L"BUTTON", L"Next >", BS_OWNERDRAW | WS_TABSTOP,
+            st->hNext = Mk(hwnd, L"BUTTON", L(WizardBtnNext), BS_OWNERDRAW | WS_TABSTOP,
                            IDC_FR_NEXT);
             ShowWindow(st->hBack, SW_SHOW);
             ShowWindow(st->hNext, SW_SHOW);

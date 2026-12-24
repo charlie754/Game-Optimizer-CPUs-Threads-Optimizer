@@ -58,6 +58,11 @@ else, and clears every mask the moment the game exits.
 **Runs on:** Windows 10 or 11, x64. The manifest declares no older Windows, and there is no
 32-bit or ARM build.
 
+**Languages:** English (default) and Russian. The UI language follows the system UI language
+at first launch; it can be changed at any time on the **Settings** tab under **Язык / Language**
+and is remembered in `config.ini`. No restart is needed — close and reopen Settings to see the
+new language.
+
 ## Which CPUs this helps
 
 The app works this out for itself. On first run it asks Windows for the machine's core and cache

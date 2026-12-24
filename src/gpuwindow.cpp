@@ -32,6 +32,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include "gpuwindow.h"
 
+#include "lang.h"
+
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -77,7 +79,6 @@ const wchar_t kGpuTitle[] = L"Game Optimizer - GPU Assignment";
 // The bulk button's caption, in one place because LayoutGpu measures it. Renamed in v0.5.6 (operator request), and
 // spelled "Auto-assign GPU for gaming" since founder decision 2026-12-06; every sentence that names the button
 // (gpu_rows.h) uses this caption exactly.
-const wchar_t kBulkCaption[] = L"Auto-assign GPU for gaming";
 
 int DpiOf(HWND h) {
     UINT d = h ? GetDpiForWindow(h) : 0;
@@ -187,7 +188,7 @@ bool PanelMessageBox(GpuState* st, HWND panel, const wchar_t* text, UINT type, i
     const HWND before = GetFocus();
     const HWND root = GetAncestor(panel, GA_ROOT);
     EnterModal(st->life);
-    const int a = MessageBoxW(root ? root : panel, text, kGpuTitle, type);
+    const int a = MessageBoxW(root ? root : panel, text, L(GpuTitle), type);
     if (answer) *answer = a;
     if (LeaveModal(st->life)) {
         FreeState(st);
@@ -448,7 +449,7 @@ int WrappedHeight(HWND ctl, HDC dc, int w, int minH) {
 
 void RefreshLines(GpuState* st) {
     if (st->broken) {
-        if (st->hPlan) SetWindowTextW(st->hPlan, L"This tab could not be built completely, so nothing can be changed here.");
+        if (st->hPlan) SetWindowTextW(st->hPlan, L(GpuMsgThisTabBroken));
         if (st->hStatus) SetWindowTextW(st->hStatus, L"");
         return;
     }
@@ -456,7 +457,7 @@ void RefreshLines(GpuState* st) {
     if (st->plan.backgroundKey.empty()) {
         // plan.why VERBATIM when nothing can be decided - it is already a sentence for every
         // outcome, and rewording it here would be a second place for the wording to drift.
-        plan = st->plan.why.empty() ? std::wstring(L"No GPU information is available.")
+        plan = st->plan.why.empty() ? L(GpuPlanNoInfo)
                                     : L"Nothing can be moved: " + st->plan.why + L".";
     } else {
         plan = L"Games stay on " + NameForKey(st->adapters, st->plan.gameKey) + L".";
@@ -1880,7 +1881,7 @@ void LayoutGpu(HWND hwnd, GpuState* st) {
     // here the same way, so it gets its own width whatever it measures (not measured by the change that renamed it).
     // With no DC to measure in, Dp(190).
     int bw = theme::Dp(176, dpi);
-    const LONG text = mdc ? theme::MeasureText(mdc, kBulkCaption, theme::Font::UiBody, dpi).cx : 0;
+    const LONG text = mdc ? theme::MeasureText(mdc, L(GpuBulkCaption), theme::Font::UiBody, dpi).cx : 0;
     if (mdc) ReleaseDC(hwnd, mdc);
     const int need = text > 0 ? static_cast<int>(text) + 2 * theme::Dp(10, dpi) + theme::Dp(8, dpi) : theme::Dp(190, dpi);
     if (need > bw) bw = need;
@@ -2016,15 +2017,15 @@ LRESULT CALLBACK GpuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Dark scrollbar on the list (documented SetWindowTheme; the light one on a Windows without that class).
             theme::ApplyDarkScrollbars(st->hList);
             st->hPath = Mk(hwnd, L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, IDC_GPU_PATH);
-            st->hBulk = Mk(hwnd, L"BUTTON", kBulkCaption, BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_BULK);
+            st->hBulk = Mk(hwnd, L"BUTTON", L(GpuBulkCaption), BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_BULK);
             // 🔴 THE ORDER OF THESE Mk() CALLS IS THE TAB ORDER. Win32 tab order is Z-order, which is creation order
             // (the same rule settings.cpp records where it creates the pages' controls), so Select all is created
             // immediately before Deselect all and the pair is reached by Tab in the order the row reads.
-            st->hSelAll = Mk(hwnd, L"BUTTON", L"Select all", BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_SELALL);
+            st->hSelAll = Mk(hwnd, L"BUTTON", L(GpuBtnSelectAll), BS_OWNERDRAW | WS_TABSTOP, IDC_GPU_SELALL);
             // Renamed from "Clear selection" in v0.5.9 so the pair reads together (operator request).
-            st->hClearSel = Mk(hwnd, L"BUTTON", L"Deselect all", BS_OWNERDRAW | WS_TABSTOP,
+            st->hClearSel = Mk(hwnd, L"BUTTON", L(GpuBtnClearSelection), BS_OWNERDRAW | WS_TABSTOP,
                                IDC_GPU_CLEARSEL);
-            st->hRemove = Mk(hwnd, L"BUTTON", L"Remove assignment", BS_OWNERDRAW | WS_TABSTOP,
+            st->hRemove = Mk(hwnd, L"BUTTON", L(GpuBtnRemove), BS_OWNERDRAW | WS_TABSTOP,
                              IDC_GPU_REMOVE);
             // "Assign" and "Back", NOT "Apply" and "Cancel" (W2-G, 2026-12-06): Settings' own OK / Cancel / Apply footer sits
             // directly below this card, and two Apply / Cancel pairs in opposite order read as one window's buttons

@@ -23,6 +23,7 @@
 #include "ui.h"
 #include "engine.h"
 #include "bgpause_text.h"
+#include "lang.h"
 #include "procwatch.h"
 #include "util.h"
 #include "theme.h"
@@ -76,7 +77,7 @@ std::wstring EscapeAmpersands(const std::wstring& s) {
 
 std::wstring StatusText(const EngineStatus& st) {
     std::wstring t = st.tooltip.empty() ? BuildTooltip(st) : st.tooltip;
-    if (t.empty()) t = L"Game Optimizer";
+    if (t.empty()) t = L(AppTitle);
     if (t.size() > 127) t.resize(127);
     return t;
 }
@@ -224,7 +225,7 @@ bool AddIcon() {
     nid.uCallbackMessage = g_callbackMsg;
     nid.hIcon            = g_lastActive ? g_iconActive : g_iconIdle;
     CopyTruncated(nid.szTip, ARRAYSIZE(nid.szTip),
-                  g_lastTip.empty() ? std::wstring(L"Game Optimizer") : g_lastTip);
+                  g_lastTip.empty() ? std::wstring(L(AppTitle)) : g_lastTip);
     g_added = (Shell_NotifyIconW(NIM_ADD, &nid) != FALSE);
     return g_added;
 }
@@ -239,7 +240,7 @@ bool TrayInit(HWND hwnd, UINT callbackMsg) {
     g_hwnd        = hwnd;
     g_callbackMsg = callbackMsg;
     g_lastActive  = false;
-    g_lastTip     = L"Game Optimizer";
+    g_lastTip     = L(AppTitle);
 
     if (g_taskbarCreated == 0) {
         g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -320,14 +321,14 @@ void TrayShowMenu(HWND hwnd, const EngineStatus& st, bool startWithWindows) {
     if (pauseCount > 0 || !st.pauseNotice.empty())
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
-    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L"&Settings...");
+    AppendMenuW(menu, MF_STRING, IDM_SETTINGS, L(TraySettings));
     AppendMenuW(menu, MF_STRING | (st.paused ? MF_CHECKED : MF_UNCHECKED), IDM_PAUSE,
                 TrayAppPauseText(st.paused));
     AppendMenuW(menu, MF_STRING | (startWithWindows ? MF_CHECKED : MF_UNCHECKED),
-                IDM_STARTUP, L"Start with &Windows");
-    AppendMenuW(menu, MF_STRING, IDM_OPENFOLDER, L"&Open config folder");
+                IDM_STARTUP, L(TrayStartup));
+    AppendMenuW(menu, MF_STRING, IDM_OPENFOLDER, L(TrayOpenConfigFolder));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, IDM_EXIT, L"E&xit");
+    AppendMenuW(menu, MF_STRING, IDM_EXIT, L(TrayExit));
 
     POINT pt;
     if (!GetCursorPos(&pt)) { pt.x = 0; pt.y = 0; }

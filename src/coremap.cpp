@@ -21,6 +21,7 @@
 // Colours, radii and fonts all come from theme.h; nothing here reaches for a system colour,
 // because the surrounding dashboard is dark and COLOR_WINDOW is not.
 #include "ui.h"
+#include "lang.h"
 #include "theme.h"
 #include "topology.h"
 #include "util.h"
@@ -158,7 +159,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
     const size_t n = t.domains.size();
     std::vector<std::wstring> out(n);
     if (n == 0) return out;
-    if (n == 1) { out[0] = L"All cores"; return out; }
+    if (n == 1) { out[0] = L(CoreMapAllCores); return out; }
 
     if (t.kind == TopologyKind::IntelHybrid) {
         std::vector<int> cls(n, 0);
@@ -176,11 +177,11 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
             if (best < lo) lo = best;
         }
         for (size_t i = 0; i < n; ++i) {
-            if (cls[i] == hi)      out[i] = L"P-cores";
-            else if (cls[i] == lo) out[i] = L"E-cores";
+            if (cls[i] == hi)      out[i] = L(CoreMapPCores);
+            else if (cls[i] == lo) out[i] = L(CoreMapECores);
             else {
                 wchar_t b[48];
-                swprintf_s(b, L"Class %d cores", cls[i]);
+                swprintf_s(b, L(CoreMapClassCores), cls[i]);
                 out[i] = b;
             }
         }
@@ -195,12 +196,12 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
         }
         int freqN = 0;
         for (size_t i = 0; i < n; ++i) {
-            if (i == bigAt) { out[i] = L"Cache group"; continue; }
+            if (i == bigAt) { out[i] = L(CoreMapCacheGroup); continue; }
             ++freqN;
-            if (freqN == 1) out[i] = L"Freq group";
+            if (freqN == 1) out[i] = L(CoreMapFreqGroup);
             else {
                 wchar_t b[48];
-                swprintf_s(b, L"Freq %d group", freqN);
+                swprintf_s(b, L(CoreMapFreqGroupN), freqN);
                 out[i] = b;
             }
         }
@@ -218,7 +219,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
         });
         for (size_t k = 0; k < order.size(); ++k) {
             wchar_t b[48];
-            swprintf_s(b, L"CCD%d", static_cast<int>(k));
+            swprintf_s(b, L(CoreMapCCD), static_cast<int>(k));
             out[order[k]] = b;
         }
         return out;
@@ -226,7 +227,7 @@ std::vector<std::wstring> DomainLabels(const Topology& t) {
 
     for (size_t i = 0; i < n; ++i) {
         wchar_t b[48];
-        swprintf_s(b, L"Domain %lu", static_cast<unsigned long>(t.domains[i].index));
+        swprintf_s(b, L(CoreMapDomain), static_cast<unsigned long>(t.domains[i].index));
         out[i] = b;
     }
     return out;
@@ -805,14 +806,14 @@ void PaintContent(HDC dc, HWND h, State* st, const RECT& rc) {
     title.left += m.indent;
     title.right = IMax(title.left, title.right - m.indent);
     title.bottom = title.top + m.legendLineH;
-    theme::DrawText(dc, title, L"Legend", Font::UiSmall, dpi, pal.textSecondary,
+    theme::DrawText(dc, title, L(CoreMapLegend), Font::UiSmall, dpi, pal.textSecondary,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     static const wchar_t* kLegend[4] = {
-        L"Selected - filled and ringed",
-        L"Not selected - outlined only",
-        L"Parked by Windows - diagonal hatch (a mask over parked cores does nothing)",
-        L"Excluded or absent - dimmed and struck through"
+        L(CoreMapLegendSelected),
+        L(CoreMapLegendNotSelected),
+        L(CoreMapLegendParked),
+        L(CoreMapLegendExcluded)
     };
     for (int i = 0; i < 4; ++i) {
         RECT row;
@@ -840,12 +841,12 @@ void PaintContent(HDC dc, HWND h, State* st, const RECT& rc) {
 }
 
 std::wstring BuildReadout(State* st) {
-    if (!st->topo) return std::wstring(L"No topology");
+    if (!st->topo) return std::wstring(L(CoreMapNoTopology));
     if (st->hover < 0 || st->hover >= static_cast<int>(st->cells.size())) {
-        return std::wstring(L"Hover a cell for details");
+        return std::wstring(L(CoreMapHoverCell));
     }
     const MapCell& c = st->cells[st->hover];
-    if (!c.present) return std::wstring(L"Absent - no logical processor here");
+    if (!c.present) return std::wstring(L(CoreMapAbsentCell));
 
     const CpuSetEntry* e = FindByLp(*st->topo, c.lp);
     ULONG core = e ? e->CoreIndex : c.coreIndex;
@@ -854,14 +855,14 @@ std::wstring BuildReadout(State* st) {
     if (d != static_cast<size_t>(-1)) l3 = st->topo->domains[d].l3Bytes;
 
     std::wstring l3s = FormatL3(l3);
-    if (l3s.empty()) l3s = L"unknown";
+    if (l3s.empty()) l3s = L(CoreMapReadoutUnknown);
 
     wchar_t buf[256];
-    swprintf_s(buf, L"LP %lu - core %lu - L3 %s - parked: %s",
+    swprintf_s(buf, L(CoreMapReadoutFormat),
                static_cast<unsigned long>(c.lp),
                static_cast<unsigned long>(core),
                l3s.c_str(),
-               IsParked(st, c.lp) ? L"yes" : L"no");
+               IsParked(st, c.lp) ? L(CoreMapReadoutYes) : L(CoreMapReadoutNo));
     return std::wstring(buf);
 }
 
@@ -886,7 +887,7 @@ void OnPaint(HWND h, State* st) {
     const int viewH = IMax(0, ht - m.readoutH);
 
     if (!st->topo || st->topo->entries.empty()) {
-        theme::DrawText(mem, all, L"No CPU topology available.", Font::UiBody, st->dpi,
+        theme::DrawText(mem, all, L(CoreMapNoTopology), Font::UiBody, st->dpi,
                         pal.textDim, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     } else {
         int saved = SaveDC(mem);
